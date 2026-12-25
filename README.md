@@ -396,6 +396,13 @@ from an ESP32 and two HUB75 RGB LED matrix panels. It is a
 [PlatformIO](https://platformio.org/) project and independent of the web app:
 the device fetches departures itself and serves its own configuration page.
 
+![Rendering of the hardware display in its 3D-printed enclosure](docs/images/enclosure.jpg)
+
+*Rendering, not a photo: the 3D-printed enclosure with both panels, the
+firmware's pixel font and sample departures in a single amber colour.* The
+printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
+[jako-dev/3d-prints](https://github.com/jako-dev/3d-prints/tree/main/modelle/abfahrtsmonitor-gehaeuse).
+
 ### What it does
 
 - Shows the next departures on a **128×32 pixel** matrix (2× 64×32 panels):
