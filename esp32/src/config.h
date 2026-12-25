@@ -43,9 +43,8 @@
 #define BVG_REFRESH_INTERVAL 30000  // ms between API calls
 
 // ===== Display Settings =====
-#define SCROLL_SPEED 50           // ms between scroll steps
+#define SCROLL_SPEED 50           // ms between two redraws of the display
 #define MAX_STATIONS 5            // Max saved stations
-#define DISPLAY_ROWS 3            // Rows visible at once on 32px height
 #define MAX_WALK_TIME 30          // Minutes
 #define MAX_STATION_ID_LENGTH 128   // Transitous IDs are long feed-prefixed strings
 #define MAX_STATION_NAME_LENGTH 96

@@ -28,7 +28,7 @@
 #include "core_manifest.h"
 #include "core_time.h"
 #include "core_version.h"
-#include "font.h"
+#include "display.h"
 #include "fw_verify.h"
 #include "update_key.h"
 #include "web_portal.h"
@@ -53,7 +53,8 @@ struct Departure {
     String lineName;
     String direction;
     String product;
-    int minutesUntil;
+    int minutesUntil;   // at the time of the fetch; -1 = unknown
+    time_t when;        // departure as Unix time, 0 = unknown
     int delaySeconds;
     bool cancelled;
 };
@@ -79,6 +80,26 @@ bool displaySleeping = false;
 
 // Brightness
 int brightnessSetting = 80;  // 0-255
+
+// ===== Display =====
+// Everything is drawn into `frame` and copied to the panel by presentFrame();
+// nothing else writes to the panel. `shownFrame` is what the panel shows right
+// now. It is also what /api/screen hands to the portal's live preview, from
+// the web server task — frameLock keeps that copy and loop() apart.
+display::Frame frame;
+display::Frame shownFrame;
+SemaphoreHandle_t frameLock = nullptr;
+static_assert(display::kWidth == MATRIX_WIDTH && display::kHeight == MATRIX_HEIGHT,
+              "the designs in lib/display are laid out for exactly this panel size");
+
+// Design, colour and options, chosen in the portal's "Design" card.
+display::Settings displaySettings;
+// A vehicle stays on the display this long after its departure time.
+#define DEPARTED_GRACE_SECONDS 60
+// /api/screen copies the picture for its response. It only does so while this
+// much memory is free in one piece, so that the preview never takes the
+// memory a departure request (TLS) needs at the same moment.
+#define SCREEN_MIN_FREE_BLOCK 32768
 
 // API provider
 String apiHost = BVG_API_HOST_DEFAULT;
@@ -188,14 +209,13 @@ void syncNTP();
 void fetchDepartures();
 void parseDeparturesAppend(Stream& stream);
 void sortDepartures();
+void presentFrame();
 void renderDisplay();
-void renderDepartureRow(const Departure& dep, int y);
 void renderSetupScreen();
 void renderTextCentered(const char* text, uint16_t color);
 void loadSettings();
 void saveSettings();
 void factoryReset();
-uint16_t getLineColor(const String& product, const String& lineName);
 String urlEncode(const String& str);
 void processPendingJob();
 void runStationSearch();
@@ -219,7 +239,7 @@ void setup() {
 
     if (wifiSSID.length() > 0) {
         // Try connecting to saved WiFi
-        renderTextCentered("Verbinde...", matrix->color565(255, 204, 0));
+        renderTextCentered("Verbinde...", display::messageColor(displaySettings));
         connectWiFi();
     }
 
@@ -336,7 +356,8 @@ void loop() {
             }
             if (shouldSleep && !displaySleeping) {
                 displaySleeping = true;
-                matrix->clearScreen();
+                frame.clear();
+                presentFrame();
                 Serial.println("[Sleep] Display off");
             } else if (!shouldSleep && displaySleeping) {
                 displaySleeping = false;
@@ -398,6 +419,7 @@ void setupMatrix() {
     matrix->begin();
     matrix->setBrightness8(80);  // Default, overridden after loadSettings()
     matrix->clearScreen();
+    frameLock = xSemaphoreCreateMutex();
 }
 
 // ===== WiFi =====
@@ -638,6 +660,7 @@ void setupWebServer() {
         doc["departure_count"] = departureCount;
         doc["uptime_seconds"] = millis() / 1000;
         doc["data_stale"] = (lastSuccessfulFetch > 0 && millis() - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
+        doc["display_sleeping"] = displaySleeping;
         doc["free_heap"] = ESP.getFreeHeap();
         // Diagnostics
         doc["firmware"] = FW_VERSION;
@@ -878,6 +901,12 @@ void setupWebServer() {
         doc["filter_ferry"] = filters.ferry;
         doc["filter_express"] = filters.express;
         doc["filter_regional"] = filters.regional;
+        doc["style"] = display::styleId(displaySettings.style);
+        doc["theme"] = display::themeId(displaySettings.theme);
+        char ledColor[8];
+        display::formatHexColor(displaySettings.customColor, ledColor);
+        doc["led_color"] = ledColor;
+        doc["blink_arriving"] = displaySettings.blinkArriving;
         doc["auth_enabled"] = authEnabled;
         // Never echo the password back, even to an already-authenticated caller.
         String response;
@@ -889,6 +918,45 @@ void setupWebServer() {
     server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest* request) {
         if (!guardWrite(request)) return;
         bool changed = false;
+
+        // Design. Checked before anything is applied, so a request with a
+        // value this firmware does not know changes nothing at all.
+        display::Settings design = displaySettings;
+        bool designChanged = false;
+        if (request->hasParam("style", true)) {
+            if (!display::styleFromId(request->getParam("style", true)->value().c_str(), &design.style)) {
+                request->send(400, "application/json", "{\"ok\":false,\"code\":\"unknown_style\",\"msg\":\"Unknown style\"}");
+                return;
+            }
+            designChanged = true;
+        }
+        if (request->hasParam("theme", true)) {
+            if (!display::themeFromId(request->getParam("theme", true)->value().c_str(), &design.theme)) {
+                request->send(400, "application/json", "{\"ok\":false,\"code\":\"unknown_theme\",\"msg\":\"Unknown theme\"}");
+                return;
+            }
+            designChanged = true;
+        }
+        if (request->hasParam("led_color", true)) {
+            uint32_t color = 0;
+            if (!display::parseHexColor(request->getParam("led_color", true)->value().c_str(), &color)) {
+                request->send(400, "application/json", "{\"ok\":false,\"code\":\"bad_color\",\"msg\":\"Colour must look like #rrggbb\"}");
+                return;
+            }
+            // A colour the LEDs can hardly show would look like a display
+            // that is switched off.
+            if (!display::isUsableLedColor(color)) {
+                request->send(400, "application/json", "{\"ok\":false,\"code\":\"color_too_dark\",\"msg\":\"Colour is too dark for the display\"}");
+                return;
+            }
+            design.customColor = color;
+            designChanged = true;
+        }
+        if (request->hasParam("blink_arriving", true)) {
+            design.blinkArriving = request->getParam("blink_arriving", true)->value() == "1";
+            designChanged = true;
+        }
+
         if (request->hasParam("dep_count", true)) {
             int val = request->getParam("dep_count", true)->value().toInt();
             if (val >= 1 && val <= 15) {
@@ -990,12 +1058,36 @@ void setupWebServer() {
                 return;
             }
         }
+        if (designChanged) {
+            displaySettings = design;  // shown with the next frame, no restart
+            changed = true;
+        }
         if (changed) {
             saveSettings();
             request->send(200, "application/json", "{\"ok\":true}");
         } else {
             request->send(400, "application/json", "{\"ok\":false,\"msg\":\"No valid params\"}");
         }
+    });
+
+    // API: What the display shows right now, for the portal's live preview.
+    // 128 x 32 pixels, row by row from the top left, two bytes per pixel
+    // (RGB565, low byte first): 8192 bytes.
+    server.on("/api/screen", HTTP_GET, [](AsyncWebServerRequest* request) {
+        if (!checkAuth(request)) return;
+        if (ESP.getMaxAllocHeap() < SCREEN_MIN_FREE_BLOCK) {
+            request->send(503, "application/json", "{\"error\":\"busy\"}");
+            return;
+        }
+        // The response is sent in pieces after this handler has returned, so
+        // it gets its own copy: one complete picture, never half of the next.
+        AsyncResponseStream* response =
+            request->beginResponseStream("application/octet-stream", display::Frame::kBytes);
+        xSemaphoreTake(frameLock, portMAX_DELAY);
+        response->write((const uint8_t*)shownFrame.data(), display::Frame::kBytes);
+        xSemaphoreGive(frameLock);
+        response->addHeader("Cache-Control", "no-store");
+        request->send(response);
     });
 
     // API: Factory reset
@@ -1376,8 +1468,7 @@ void runFirmwareCheck() {
 static void showUpdateProgress(int percent) {
     char text[20];
     snprintf(text, sizeof(text), "Update %d%%", percent);
-    matrix->clearScreen();
-    renderTextCentered(text, matrix->color565(255, 204, 0));
+    renderTextCentered(text, display::messageColor(displaySettings));
 }
 
 // Download and install the latest release. Blocks loop() for the duration of
@@ -1525,7 +1616,6 @@ void fetchDepartures() {
 
     // Sort merged departures by minutesUntil
     sortDepartures();
-    scrollOffset = 0;
     lastSuccessfulFetch = millis();
     Serial.println("Total merged departures: " + String(departureCount));
 }
@@ -1571,9 +1661,11 @@ void parseDeparturesAppend(Stream& stream) {
         // The offset in the string is authoritative; see core::parseIso8601
         // for why this does not go through mktime().
         out.minutesUntil = -1;
+        out.when = 0;
         int64_t depEpoch = 0;
         if (whenStr && core::parseIso8601(whenStr, &depEpoch)) {
             out.minutesUntil = core::minutesUntil(depEpoch, (int64_t)time(nullptr));
+            out.when = (time_t)depEpoch;
         }
 
         departureCount++;
@@ -1598,164 +1690,110 @@ void sortDepartures() {
 }
 
 // ===== Display Rendering =====
-void renderDisplay() {
-    matrix->clearScreen();
+// The designs themselves live in lib/display (pure code, unit tested on the
+// host). Here they are fed with the departures and the result is put on the
+// panel.
 
-    if (departureCount == 0) {
-        renderTextCentered("Warte auf Daten...", matrix->color565(255, 204, 0));
+// Copies the frame to the panel. Only pixels that differ from what the panel
+// already shows are written: an unchanged picture costs nothing, and the
+// panel is never blanked between two frames, which used to show as flicker.
+void presentFrame() {
+    const display::Color* next = frame.data();
+    const display::Color* current = shownFrame.data();
+    bool changed = false;
+    for (int y = 0; y < display::kHeight; y++) {
+        for (int x = 0; x < display::kWidth; x++) {
+            const int i = y * display::kWidth + x;
+            if (next[i] != current[i]) {
+                matrix->drawPixel(x, y, next[i]);
+                changed = true;
+            }
+        }
+    }
+    if (!changed) return;
+    xSemaphoreTake(frameLock, portMAX_DELAY);
+    shownFrame = frame;
+    xSemaphoreGive(frameLock);
+}
+
+void renderDisplay() {
+    // One copy per frame: the web server task may change the design while
+    // this frame is being drawn.
+    const display::Settings settings = displaySettings;
+    const int rows = display::rowsFor(settings.style);
+    const unsigned long nowMs = millis();
+
+    // The departures that are still to come. The minutes are worked out now
+    // rather than when the data was fetched, so the countdown keeps running
+    // between two polls and while the data source cannot be reached, and a
+    // vehicle that has left drops off the display.
+    const bool clockValid = timeIsValid();
+    const int64_t nowEpoch = (int64_t)time(nullptr);
+    int upcoming[BVG_MAX_DEPARTURES];
+    int upcomingCount = 0;
+    for (int i = 0; i < departureCount; i++) {
+        const Departure& dep = departures[i];
+        if (clockValid && dep.when != 0 && nowEpoch - (int64_t)dep.when > DEPARTED_GRACE_SECONDS) continue;
+        upcoming[upcomingCount++] = i;
+    }
+
+    if (upcomingCount == 0) {
+        renderTextCentered("Warte auf Daten...", display::messageColor(settings));
         return;
     }
 
-    // Stale data warning: blinking dot in top-right corner
-    bool dataStale = (lastSuccessfulFetch > 0 && millis() - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
-    if (dataStale) {
-        // Blink a red dot every 500ms
-        if ((millis() / 500) % 2 == 0) {
-            matrix->fillRect(MATRIX_WIDTH - 3, 0, 3, 3, matrix->color565(255, 0, 0));
-        }
+    // Scrolling moves the window on by one departure every scrollSpeedSetting
+    // milliseconds, round and round through all of them.
+    static unsigned long lastScrollStep = 0;
+    if (!scrollEnabled || upcomingCount <= rows) {
+        scrollOffset = 0;
+        lastScrollStep = nowMs;
+    } else if (nowMs - lastScrollStep >= (unsigned long)scrollSpeedSetting) {
+        scrollOffset++;
+        lastScrollStep = nowMs;
+    }
+    scrollOffset %= upcomingCount;
+
+    display::DepartureView views[display::kMaxRows];
+    int count = 0;
+    for (; count < rows && count < upcomingCount; count++) {
+        const Departure& dep = departures[upcoming[(scrollOffset + count) % upcomingCount]];
+        display::DepartureView& view = views[count];
+        view.line = dep.lineName.c_str();
+        view.direction = dep.direction.c_str();
+        view.product = dep.product.c_str();
+        view.minutes = (clockValid && dep.when != 0) ? core::minutesUntil((int64_t)dep.when, nowEpoch)
+                                                     : dep.minutesUntil;
+        view.delaySeconds = dep.delaySeconds;
+        view.cancelled = dep.cancelled;
     }
 
-    // Render up to DISPLAY_ROWS departures
-    int rowHeight = 10;
-
-    if (!scrollEnabled) {
-        // Static mode: show first 3 departures only
-        for (int i = 0; i < DISPLAY_ROWS && i < departureCount; i++) {
-            renderDepartureRow(departures[i], i * rowHeight + 1);
-        }
-    } else {
-        // Scroll mode
-        for (int i = 0; i < DISPLAY_ROWS && i < departureCount; i++) {
-            int depIdx = (scrollOffset + i) % departureCount;
-            renderDepartureRow(departures[depIdx], i * rowHeight + 1);
-        }
-
-        // Advance scroll based on scrollSpeedSetting
-        static int frameCount = 0;
-        frameCount++;
-        int framesPerScroll = scrollSpeedSetting / SCROLL_SPEED;
-        if (frameCount >= framesPerScroll && departureCount > DISPLAY_ROWS) {
-            scrollOffset = (scrollOffset + 1) % departureCount;
-            frameCount = 0;
-        }
-    }
+    display::FrameState state;
+    state.nowMs = nowMs;
+    state.stale = (lastSuccessfulFetch > 0 && nowMs - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
+    display::renderDepartures(frame, settings, views, count, state);
+    presentFrame();
 }
 
-void renderDepartureRow(const Departure& dep, int y) {
-    uint16_t lineColor = getLineColor(dep.product, dep.lineName);
-    uint16_t white = matrix->color565(255, 255, 255);
-    uint16_t yellow = matrix->color565(255, 204, 0);
-    uint16_t red = matrix->color565(255, 0, 0);
-    uint16_t green = matrix->color565(0, 255, 0);
-
-    // Line badge background
-    int badgeWidth = measureString(dep.lineName.c_str()) + 3;
-    matrix->fillRect(0, y, badgeWidth, 8, lineColor);
-
-    // Line name
-    uint16_t textColor = white;
-    drawString(matrix, dep.lineName.c_str(), 1, y + 1, textColor);
-
-    // Time
-    String timeStr;
-    uint16_t timeColor;
-    if (dep.cancelled) {
-        timeStr = "X";
-        timeColor = red;
-    } else if (dep.minutesUntil <= 0) {
-        timeStr = "jetzt";
-        timeColor = green;
-    } else if (dep.minutesUntil < 60) {
-        timeStr = String(dep.minutesUntil) + "'";
-        timeColor = (dep.delaySeconds > 120) ? red : yellow;
-    } else {
-        timeStr = String(dep.minutesUntil / 60) + "h";
-        timeColor = yellow;
-    }
-
-    int timeX = MATRIX_WIDTH - measureString(timeStr.c_str()) - 1;
-    drawString(matrix, timeStr.c_str(), timeX, y + 1, timeColor);
-
-    // Direction fills whatever is left between badge and time. Sized from the
-    // actual gap rather than a fixed 14 characters, and truncated on glyph
-    // boundaries so a multi-byte character is never cut in half.
-    int destX = badgeWidth + 2;
-    int available = timeX - destX - 2;
-    int maxGlyphs = available / FONT_CHAR_ADVANCE;
-    uint16_t destColor = dep.cancelled ? matrix->color565(100, 100, 100) : white;
-    drawString(matrix, truncateUtf8(dep.direction, maxGlyphs).c_str(), destX, y + 1, destColor);
-}
-
+// One line of status text in the middle of the display.
 void renderTextCentered(const char* text, uint16_t color) {
-    int w = measureString(text);
-    int x = (MATRIX_WIDTH - w) / 2;
-    int y = (MATRIX_HEIGHT - 7) / 2;
-    drawString(matrix, text, x, y, color);
+    const char* const lines[] = { text };
+    display::drawMessage(frame, lines, 1, color);
+    presentFrame();
 }
 
 void renderSetupScreen() {
-    static unsigned long lastBlink = 0;
-    static bool showIP = true;
-    
-    matrix->clearScreen();
-    
-    uint16_t yellow = matrix->color565(255, 204, 0);
-    uint16_t cyan = matrix->color565(0, 200, 255);
-    
-    drawString(matrix, "Abfahrtsmonitor", 26, 2, yellow);
-    
-    if (millis() - lastBlink > 2000) {
-        showIP = !showIP;
-        lastBlink = millis();
-    }
-    
-    if (showIP) {
-        String ip = WiFi.softAPIP().toString();
-        drawString(matrix, ip.c_str(), 10, 14, cyan);
-    } else {
-        drawString(matrix, "WiFi: Abfahrtsmonitor", 2, 14, cyan);
-    }
-    
-    drawString(matrix, "Setup via Browser", 5, 24, matrix->color565(150, 150, 150));
-}
-
-// ===== Line Colors =====
-uint16_t getLineColor(const String& product, const String& lineName) {
-    String name = lineName;
-    name.toLowerCase();
-    
-    // Specific U-Bahn colors
-    if (name == "u1") return matrix->color565(125, 173, 76);
-    if (name == "u2") return matrix->color565(218, 66, 30);
-    if (name == "u3") return matrix->color565(0, 122, 91);
-    if (name == "u4") return matrix->color565(240, 215, 34);
-    if (name == "u5") return matrix->color565(126, 83, 48);
-    if (name == "u6") return matrix->color565(140, 109, 171);
-    if (name == "u7") return matrix->color565(82, 141, 186);
-    if (name == "u8") return matrix->color565(34, 79, 134);
-    if (name == "u9") return matrix->color565(243, 121, 29);
-    
-    // Specific S-Bahn colors
-    if (name == "s1") return matrix->color565(222, 77, 164);
-    if (name == "s2" || name == "s25" || name == "s26") return matrix->color565(0, 95, 39);
-    if (name == "s3") return matrix->color565(0, 96, 170);
-    if (name == "s41") return matrix->color565(162, 59, 30);
-    if (name == "s42") return matrix->color565(194, 106, 55);
-    if (name == "s5") return matrix->color565(255, 89, 0);
-    if (name == "s7" || name == "s75") return matrix->color565(119, 96, 176);
-    if (name == "s8" || name == "s85") return matrix->color565(85, 168, 34);
-    if (name == "s9") return matrix->color565(139, 28, 98);
-    
-    // Generic product colors
-    if (product == "suburban") return matrix->color565(0, 141, 79);
-    if (product == "subway") return matrix->color565(0, 96, 170);
-    if (product == "tram") return matrix->color565(190, 20, 20);
-    if (product == "bus") return matrix->color565(155, 39, 144);
-    if (product == "ferry") return matrix->color565(0, 137, 180);
-    if (product == "express") return matrix->color565(100, 100, 100);
-    if (product == "regional") return matrix->color565(227, 6, 19);
-    
-    return matrix->color565(255, 204, 0); // default yellow
+    // The middle line alternates every two seconds between the address to
+    // open and the name of the hotspot to join.
+    const String address = WiFi.softAPIP().toString();
+    const bool showAddress = (millis() / 2000) % 2 == 0;
+    const char* const lines[] = {
+        "Abfahrtsmonitor",
+        showAddress ? address.c_str() : "WiFi: " AP_SSID,
+        "Setup via Browser",
+    };
+    display::drawMessage(frame, lines, 3, display::messageColor(displaySettings));
+    presentFrame();
 }
 
 // ===== Settings Persistence =====
@@ -1806,6 +1844,20 @@ void loadSettings() {
     // everybody in at the same time; treat it as not protected.
     if (authPassword.length() == 0) authEnabled = false;
 
+    // Design. Stored by name, so that adding or reordering designs in a later
+    // firmware cannot change what this device shows. A name this firmware
+    // does not know and a colour that is out of range leave the default.
+    displaySettings = display::Settings();
+    if (prefs.isKey("dStyle")) {
+        display::styleFromId(prefs.getString("dStyle", "").c_str(), &displaySettings.style);
+    }
+    if (prefs.isKey("dTheme")) {
+        display::themeFromId(prefs.getString("dTheme", "").c_str(), &displaySettings.theme);
+    }
+    uint32_t customColor = prefs.getUInt("dColor", display::kDefaultCustomColor);
+    if (display::isUsableLedColor(customColor)) displaySettings.customColor = customColor;
+    displaySettings.blinkArriving = prefs.getBool("dBlink", false);
+
     int loaded = 0;
     for (int i = 0; i < stationCount; i++) {
         String id = prefs.getString(("st_id_" + String(i)).c_str(), "");
@@ -1848,6 +1900,11 @@ void saveSettings() {
     prefs.putBool("authOn", authEnabled);
     prefs.putString("authPass", authPassword);
 
+    prefs.putString("dStyle", display::styleId(displaySettings.style));
+    prefs.putString("dTheme", display::themeId(displaySettings.theme));
+    prefs.putUInt("dColor", displaySettings.customColor);
+    prefs.putBool("dBlink", displaySettings.blinkArriving);
+
     for (int i = 0; i < stationCount; i++) {
         prefs.putString(("st_id_" + String(i)).c_str(), stations[i].id);
         prefs.putString(("st_nm_" + String(i)).c_str(), stations[i].name);
@@ -1865,8 +1922,7 @@ void saveSettings() {
 
 void factoryReset() {
     Serial.println("[RESET] Factory reset triggered!");
-    matrix->clearScreen();
-    renderTextCentered("RESET...", matrix->color565(255, 0, 0));
+    renderTextCentered("RESET...", display::rgb(255, 0, 0));
     delay(1000);
     prefs.begin(PREFS_NAMESPACE, false);
     prefs.clear();

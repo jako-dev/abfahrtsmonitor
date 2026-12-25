@@ -80,6 +80,31 @@
             border: 1px solid transparent; transition: border-color 0.2s;
         }
         .search-result:hover { border-color: #89b4fa; }
+        .select {
+            width: 100%; padding: 10px 14px;
+            border: 1px solid #2a2a4a; border-radius: 8px;
+            background: #0f3460; color: #eee;
+            font-size: 0.95rem; margin-bottom: 12px;
+        }
+        .hint { font-size: 0.75rem; color: #888; margin-bottom: 12px; }
+        .screen-preview {
+            display: block; width: 100%; height: auto;
+            background: #000; border-radius: 8px;
+            border: 6px solid #000; margin-bottom: 6px;
+        }
+        .check-row {
+            display: flex; align-items: center; gap: 8px;
+            margin-bottom: 12px; cursor: pointer;
+        }
+        .check-row input { width: 18px; height: 18px; accent-color: #ffcc00; }
+        .check-row span { font-size: 0.9rem; color: #eee; }
+        .color-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+        .color-row input {
+            width: 52px; height: 36px; padding: 2px;
+            border: 1px solid #2a2a4a; border-radius: 8px;
+            background: #0f3460; cursor: pointer;
+        }
+        .color-row span { font-size: 0.85rem; color: #aaa; }
         .msg { padding: 10px; border-radius: 8px; margin: 10px 0; font-size: 0.85rem; }
         .msg-success { background: #1a4a2a; color: #44ff44; }
         .msg-error { background: #4a1a1a; color: #ff4444; }
@@ -168,8 +193,42 @@
                 <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value)" style="flex:1;accent-color:#ffcc00;">
                 <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Wenn Scrollen deaktiviert ist, werden nur die nächsten 3 Abfahrten angezeigt.</p>
+            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: 3, im Design „BVG-Bahnsteig“ 2.</p>
             <div id="display-msg"></div>
+        </div>
+
+        <!-- Design -->
+        <div class="card">
+            <h2>Design</h2>
+            <canvas id="screen-preview" class="screen-preview" width="640" height="160" role="img" aria-label="Live-Vorschau der LED-Anzeige"></canvas>
+            <p id="screen-preview-note" class="hint">Live-Vorschau: so sieht die Anzeige gerade aus.</p>
+            <label for="display-style">Darstellung</label>
+            <select id="display-style" class="select" onchange="saveDesign('style', this.value)">
+                <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
+                <option value="bvg_platform">BVG-Bahnsteig: einfarbig, 2 große Zeilen</option>
+                <option value="bvg_compact">BVG kompakt: einfarbig, 3 Zeilen</option>
+            </select>
+            <div id="theme-row">
+                <label for="display-theme">LED-Farbe</label>
+                <select id="display-theme" class="select" onchange="saveDesign('theme', this.value)">
+                    <option value="bvg">BVG-Gelb (Original)</option>
+                    <option value="bvg_white">Weiß</option>
+                    <option value="amber">Amber (Retro)</option>
+                    <option value="red">Rot</option>
+                    <option value="green">Grün</option>
+                    <option value="custom">Eigene Farbe</option>
+                </select>
+                <label id="led-color-row" class="color-row hidden">
+                    <input type="color" id="led-color" value="#f0d722" onchange="saveDesign('led_color', this.value)">
+                    <span>Eigene Farbe wählen</span>
+                </label>
+            </div>
+            <p id="theme-note" class="hint hidden">Die LED-Farbe gilt für die beiden BVG-Bahnsteig-Designs. „LED-Matrix“ zeigt jede Linie in ihrer eigenen Farbe.</p>
+            <label class="check-row">
+                <input type="checkbox" id="blink-arriving" onchange="saveDesign('blink_arriving', this.checked ? '1' : '0')">
+                <span>Zeile blinkt, wenn die Bahn sofort abfährt</span>
+            </label>
+            <div id="design-msg"></div>
         </div>
 
         <!-- Transport Filters -->
@@ -333,6 +392,9 @@
             if (statusData.free_heap) {
                 document.getElementById('info-heap').textContent = Math.round(statusData.free_heap / 1024) + ' KB';
             }
+            document.getElementById('screen-preview-note').textContent = statusData.display_sleeping
+                ? 'Nachtmodus: die Anzeige ist gerade aus.'
+                : 'Live-Vorschau: so sieht die Anzeige gerade aus.';
             const staleEl = document.getElementById('info-stale');
             if (statusData.data_stale) {
                 staleEl.classList.remove('hidden');
@@ -561,6 +623,88 @@
         }
     }
 
+    // ===== Design =====
+    // The colour only applies to the one-colour designs, and the colour
+    // picker only to "Eigene Farbe".
+    function updateDesignControls() {
+        const oneColour = document.getElementById('display-style').value !== 'led_matrix';
+        document.getElementById('theme-row').classList.toggle('hidden', !oneColour);
+        document.getElementById('theme-note').classList.toggle('hidden', oneColour);
+        const custom = document.getElementById('display-theme').value === 'custom';
+        document.getElementById('led-color-row').classList.toggle('hidden', !custom);
+    }
+
+    async function saveDesign(key, val) {
+        updateDesignControls();
+        const msgEl = document.getElementById('design-msg');
+        const reasons = {
+            color_too_dark: 'Diese Farbe ist zu dunkel für die Anzeige.',
+            bad_color: 'Diese Farbe kann die Anzeige nicht darstellen.'
+        };
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: key + '=' + encodeURIComponent(val)
+            });
+            const data = await res.json();
+            if (data.ok) {
+                msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
+                // The display redraws within a fraction of a second.
+                setTimeout(loadPreview, 200);
+            } else {
+                msgEl.innerHTML = '<div class="msg msg-error">' +
+                    escHtml(reasons[data.code] || 'Das Design konnte nicht gespeichert werden.') + '</div>';
+                loadSettings();  // show what the device actually uses
+            }
+        } catch(e) {
+            msgEl.innerHTML = '<div class="msg msg-error">Keine Verbindung zum Gerät.</div>';
+        }
+        setTimeout(() => msgEl.innerHTML = '', 2500);
+    }
+
+    // ===== Live preview =====
+    // /api/screen returns what the display shows: 128 x 32 pixels, row by
+    // row, two bytes per pixel (RGB565, low byte first). Every pixel is drawn
+    // as one round LED.
+    const SCREEN_W = 128, SCREEN_H = 32;
+    let previewBusy = false;
+
+    function drawPreview(pixels) {
+        const canvas = document.getElementById('screen-preview');
+        const ctx = canvas.getContext('2d');
+        const cell = canvas.width / SCREEN_W;
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        for (let y = 0; y < SCREEN_H; y++) {
+            for (let x = 0; x < SCREEN_W; x++) {
+                const c = pixels.getUint16((y * SCREEN_W + x) * 2, true);
+                // 5-6-5 bits per colour, scaled to 0..255
+                const r = Math.round(((c >> 11) & 31) * 255 / 31);
+                const g = Math.round(((c >> 5) & 63) * 255 / 63);
+                const b = Math.round((c & 31) * 255 / 31);
+                ctx.fillStyle = c ? 'rgb(' + r + ',' + g + ',' + b + ')' : '#161616';
+                ctx.beginPath();
+                ctx.arc((x + 0.5) * cell, (y + 0.5) * cell, cell * 0.4, 0, 2 * Math.PI);
+                ctx.fill();
+            }
+        }
+    }
+
+    async function loadPreview() {
+        // One request at a time, and none while nobody is looking.
+        if (previewBusy || document.hidden) return;
+        previewBusy = true;
+        try {
+            const res = await fetch('/api/screen', {cache: 'no-store'});
+            if (res.ok) {
+                const data = await res.arrayBuffer();
+                if (data.byteLength === SCREEN_W * SCREEN_H * 2) drawPreview(new DataView(data));
+            }
+        } catch(e) {}
+        previewBusy = false;
+    }
+
     async function loadSettings() {
         try {
             const res = await fetch('/api/settings');
@@ -597,6 +741,12 @@
                     label.querySelector('input').checked = !!data[key];
                 }
             });
+            // Design
+            if (data.style) document.getElementById('display-style').value = data.style;
+            if (data.theme) document.getElementById('display-theme').value = data.theme;
+            if (data.led_color) document.getElementById('led-color').value = data.led_color;
+            document.getElementById('blink-arriving').checked = !!data.blink_arriving;
+            updateDesignControls();
             // Security — the password itself is never sent back by the device
             authCurrentlyEnabled = !!data.auth_enabled;
             document.getElementById('auth-enabled').checked = authCurrentlyEnabled;
@@ -705,6 +855,10 @@
 
     // Refresh status every 30s
     setInterval(loadStatus, 30000);
+
+    // Live preview of the display, once per second
+    loadPreview();
+    setInterval(loadPreview, 1000);
 
     async function loadFirmwareVersion() {
         try {

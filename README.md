@@ -37,6 +37,7 @@ The user interface is in German. Inspired by
   - [Deploying](#deploying)
 - [ESP32 hardware display](#esp32-hardware-display)
   - [What it does](#what-it-does)
+  - [Display designs](#display-designs)
   - [Components](#components)
   - [Wiring](#wiring)
   - [Flashing](#flashing)
@@ -399,9 +400,13 @@ the device fetches departures itself and serves its own configuration page.
 ### What it does
 
 - Shows the next departures on a **128×32 pixel** matrix (2× 64×32 panels):
-  line badge in the line's colour, destination, minutes until departure.
-  Three rows are visible; with scrolling switched on the display steps through
-  all loaded departures (up to 30)
+  line, destination, minutes until departure. With scrolling switched on the
+  display steps through all loaded departures (up to 30)
+- **Three designs** to choose from, two of them in one LED colour like the
+  displays on a platform (see [Display designs](#display-designs))
+- The minutes **count down on the device**: they are worked out when the
+  picture is drawn, not when the data arrived, and a vehicle that has left
+  drops off the display
 - Up to **five stations**, merged into one list sorted by departure time, each
   with its own walk time
 - Data from **BVG or VBB**, refreshed every 30 seconds. The firmware does not
@@ -414,7 +419,7 @@ the device fetches departures itself and serves its own configuration page.
 - Adjustable brightness and a **night mode** that switches the display and the
   polling off between two full hours (German local time, fixed)
 - **Keeps the last good data**: a failed poll leaves the previous departures
-  on screen. A blinking red dot in the top right corner means no poll has
+  on screen. A blinking dot in the bottom right corner means no poll has
   succeeded for more than five minutes
 - **Firmware updates over WiFi**, from a GitHub release or by uploading a
   `.bin` file (see [Firmware updates](#firmware-updates))
@@ -423,6 +428,44 @@ the device fetches departures itself and serves its own configuration page.
   five seconds
 - Password protection for the configuration page, set up together with the
   WiFi; requests from other websites and under foreign host names are refused
+
+### Display designs
+
+The design is chosen on the configuration page (card *Design*) and applies at
+once, without a restart. The page shows a **live preview**: the picture the
+panel is showing right now, refreshed every second.
+
+| Design | Looks like | |
+|--------|------------|---|
+| `led_matrix` (default) | Colourful: line badge in the line's colour, destination in capitals, three rows. Minutes turn red for a delay of more than two minutes, `JETZT` is green, a cancelled trip shows a red `X` | ![LED matrix design](docs/images/display/led_matrix.png) |
+| `bvg_platform` | A platform display in one colour: two rows, line and minutes twice as large, destination in upper and lower case on one or two lines | ![BVG platform design](docs/images/display/bvg_platform.png) |
+| `bvg_compact` | The platform look with three rows of normal-sized text | ![BVG compact design](docs/images/display/bvg_compact.png) |
+
+The two one-colour designs take their LED colour from a theme:
+
+| Theme | Colour | |
+|-------|--------|---|
+| `bvg` (default) | BVG signal yellow | see above |
+| `bvg_white` | White | ![White](docs/images/display/bvg_platform_white.png) |
+| `amber` | Amber, the classic dot-matrix look | ![Amber](docs/images/display/bvg_platform_amber.png) |
+| `red` | Red | ![Red](docs/images/display/bvg_platform_red.png) |
+| `green` | Green | ![Green](docs/images/display/bvg_platform_green.png) |
+| `custom` | Any colour from the colour picker; very dark colours are refused because the panel would look switched off | ![Custom colour](docs/images/display/bvg_compact_custom.png) |
+
+In the one-colour designs a vehicle that is leaving shows `sofort`, a
+cancelled trip `fällt aus`. Optionally the row of a vehicle that is leaving
+**blinks**. Names and options match the
+[Home Assistant BVG display card](https://github.com/jako-dev/homeassistant-bvg-display),
+so both can be set up to look alike.
+
+Destinations that do not fit are shortened and end in a dot. The one-colour
+designs first drop a leading `S`, `U` or `S+U` from the destination when that
+makes it fit.
+
+The pictures above are drawn by the firmware's own code, compiled for the
+computer: `python3 esp32/tools/preview/render.py` refreshes them, and with an
+output directory as argument it renders more scenes (long names,
+cancellations, status texts) to look at a layout change without flashing.
 
 ### Components
 
@@ -509,7 +552,10 @@ device. No reflashing is needed.
 | Stations | Up to 5; search by name, walk time 0–30 min per station |
 | Data source | BVG or VBB |
 | Number of departures | 3, 6, 9, 12 or 15 per station |
-| Scrolling | On/off (off by default, showing the next three), step time 1.5–8 s |
+| Scrolling | On/off (off by default, showing the next two or three depending on the design), step time 1.5–8 s |
+| Design | `led_matrix`, `bvg_platform` or `bvg_compact`, with live preview (see [Display designs](#display-designs)) |
+| LED colour | For the one-colour designs: BVG yellow, white, amber, red, green or a colour of your own |
+| Blinking | Optional: the row of a vehicle that is leaving blinks |
 | Brightness | 5–230 (capped so two panels stay below 5 A, see `MAX_BRIGHTNESS` in `config.h`) |
 | Transport filters | Per type, same set as the web app |
 | Night mode | Display and polling off between two full hours |
@@ -590,12 +636,12 @@ abfahrtsmonitor/
 │   ├── data-sources.md     # Data sources and map internals
 │   ├── firmware-updates.md # Release manifest, signing, rollback
 │   └── images/             # Screenshots used in this README
+│       └── display/        # The display designs, rendered by esp32/tools/preview
 ├── esp32/
 │   ├── platformio.ini      # PlatformIO config; every version pinned exactly
 │   ├── src/
 │   │   ├── main.cpp        # Firmware (WiFi, API, LED, web server, OTA)
 │   │   ├── config.h        # Pin mappings & constants
-│   │   ├── font.h          # 4×7 bitmap font
 │   │   ├── web_portal.h    # Linker symbols for the embedded configuration page
 │   │   ├── update_key.h    # Public key for signed updates (empty = unsigned)
 │   │   └── version.h       # Generated by CI on release builds, not committed
@@ -603,10 +649,13 @@ abfahrtsmonitor/
 │   │   └── portal.html     # The configuration page, embedded at build time
 │   ├── lib/
 │   │   ├── core/           # Pure helpers (time, versions, request checks) with no Arduino dependency
+│   │   ├── display/        # The display designs: fonts, layouts, colours; no Arduino dependency
 │   │   └── fwverify/       # Signature check for updates (mbedTLS only)
 │   ├── tools/              # Helper scripts for the release workflow
+│   │   └── preview/        # Renders the display designs to PNG files on the computer
 │   └── test/
-│       └── test_core/      # Host unit tests: pio test -e native
+│       ├── test_core/      # Host unit tests: pio test -e native
+│       └── test_display/   # Host unit tests of the display designs
 ├── tests/
 │   └── web/                # Node tests for the web app: node --test "tests/web/*.test.js"
 └── .github/
@@ -644,11 +693,12 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | Panel stays dark | 5 V power; shared GND with the ESP32; night mode; panel driver chip (see [Components](#components)) |
 | Garbled display | HUB75 wiring, loose jumpers |
 | "Warte auf Daten..." does not go away | No station added, no internet, or the data source is down. The serial monitor shows the HTTP status |
-| Blinking red dot | No successful poll for more than five minutes. Check WiFi and internet |
+| Blinking dot in the bottom right corner | No successful poll for more than five minutes. Check WiFi and internet |
 | Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
 | No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
 | Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
-| Destination looks wrong | Umlauts are folded to ASCII (ä→a, ö→o, ü→u, ß→s) because the 4×7 font has no accented glyphs. Long destinations are cut off |
+| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; the two one-colour designs show lower case and umlauts. Destinations that do not fit are shortened and end in a dot |
+| Preview on the configuration page stays black | Night mode is active (the page says so), or the device is short of memory for a moment; the preview catches up on its own |
 | Update check finds a release but cannot install it | The release has no `abfahrtsmonitor.bin` asset |
 
 ## Security
