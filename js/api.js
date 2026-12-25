@@ -203,6 +203,59 @@ const TransitApi = (() => {
     }
 
     /**
+     * What a station ID from the *other* kind of source is called, and where
+     * it is.
+     *
+     * A bare ID in a URL or in config.json (`?stop=900100003`) only means
+     * something to the source it was copied from. To carry it over, that
+     * source has to be asked once — directly, outside the selected provider
+     * and its queue, because this runs before the board has anything to show.
+     *
+     * @param {string} id
+     * @returns {Promise<{name: string, latitude: number, longitude: number}|null>}
+     *          null when no source recognises the ID. Throws only when none of
+     *          them could be reached at all, so the caller can tell "unknown"
+     *          from "could not ask".
+     */
+    async function describeForeignStation(id) {
+        const value = String(id || '');
+        if (!value) return null;
+
+        const motisId = MotisApi.isMotisId(value);
+        const candidates = Object.keys(PROVIDERS).filter(host =>
+            (PROVIDERS[host].dialect === 'motis') === motisId);
+
+        let reached = false;
+        let lastError = null;
+        for (const host of candidates) {
+            const url = motisId
+                ? `https://${host}/api/v6/stoptimes?stopId=${encodeURIComponent(value)}&n=1&language=de`
+                : `https://${host}/stops/${encodeURIComponent(value)}?pretty=false`;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+            try {
+                const response = await fetch(url, { signal: controller.signal });
+                reached = true;
+                if (!response.ok) continue;   // this source does not know the ID
+                const data = await response.json();
+                const stop = motisId ? ((data && data.place) || {}) : (data || {});
+                const loc = motisId ? { latitude: stop.lat, longitude: stop.lon } : (stop.location || {});
+                if (stop.name) return { name: stop.name, latitude: loc.latitude, longitude: loc.longitude };
+            } catch (e) {
+                lastError = e;
+            } finally {
+                clearTimeout(timeoutId);
+            }
+        }
+        if (!reached && lastError) {
+            const error = new Error('Die ursprüngliche Datenquelle der Station ist nicht erreichbar.');
+            error.unreachable = true;
+            throw error;
+        }
+        return null;
+    }
+
+    /**
      * Refuse a call the current backend has no endpoint for, with an error the
      * UI can tell apart from a network failure.
      * @param {'radar'|'lineSearch'} capability
@@ -635,6 +688,7 @@ const TransitApi = (() => {
         DEFAULT_PROVIDER,
         getCapabilities,
         isNativeStationId,
+        describeForeignStation,
         searchPlaces,
         searchStations,
         searchAddresses,

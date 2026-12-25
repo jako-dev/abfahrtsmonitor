@@ -3,7 +3,21 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Echtzeit-Abfahrtsmonitor für Berliner Nahverkehr (BVG/VBB) — mehrere Stationen, Fußweg-Filter, Kiosk- und LED-Panel-Ansicht.">
+    <meta name="description" content="Echtzeit-Abfahrtsmonitor für den Nahverkehr in Deutschland — mehrere Stationen, Fußweg-Filter, Verbindungssuche, Karte, Kiosk- und LED-Panel-Ansicht.">
+    <!--
+        Second line of defence behind the output escaping in js/: even if
+        markup from an upstream API slipped through, it could not run script
+        or send data anywhere but the hosts below.
+          - connect-src lists every API the app talks to. A new data source
+            has to be added here as well as in js/api.js.
+          - img-src allows any https host because the map tile server is
+            configurable per deployment (config.json: mapTileUrl).
+          - style-src needs 'unsafe-inline' for Leaflet and the line colours.
+        frame-ancestors is deliberately absent: the board is meant to be
+        embedded (Home Assistant cards), and a <meta> policy could not set it
+        anyway.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.transitous.org https://v6.bvg.transport.rest https://v6.vbb.transport.rest https://v6.db.transport.rest https://photon.komoot.io; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <meta name="color-scheme" content="dark">
     <meta name="theme-color" content="#1a1a1a">
     <title>Abfahrtsmonitor</title>
