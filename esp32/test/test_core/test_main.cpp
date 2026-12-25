@@ -3,6 +3,7 @@
 #include <unity.h>
 
 #include "core_http.h"
+#include "core_manifest.h"
 #include "core_time.h"
 #include "core_version.h"
 
@@ -133,6 +134,31 @@ static void test_trusted_origin_decision() {
     TEST_ASSERT_TRUE(core::isTrustedOrigin(nullptr, nullptr, host));    // curl, scripts
 }
 
+void test_release_tag_is_url_safe() {
+    TEST_ASSERT_TRUE(core::isSafeReleaseTag("v1.2.3"));
+    TEST_ASSERT_TRUE(core::isSafeReleaseTag("1.0.0-rc_1"));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag(""));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag(nullptr));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag("v1/../../x"));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag("v1..2"));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag("v1 2"));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag("v1?x=1"));
+    TEST_ASSERT_FALSE(core::isSafeReleaseTag("a123456789012345678901234567890123"));
+}
+
+void test_digest_matches_hex() {
+    const uint8_t digest[4] = {0x00, 0xAB, 0x10, 0xFF};
+    TEST_ASSERT_TRUE(core::digestEqualsHex(digest, 4, "00ab10ff"));
+    TEST_ASSERT_TRUE(core::digestEqualsHex(digest, 4, "00AB10FF"));
+    TEST_ASSERT_FALSE(core::digestEqualsHex(digest, 4, "00ab10fe"));
+    TEST_ASSERT_FALSE(core::digestEqualsHex(digest, 4, "00ab10"));
+    TEST_ASSERT_FALSE(core::digestEqualsHex(digest, 4, "00ab10ff00"));
+    TEST_ASSERT_FALSE(core::digestEqualsHex(digest, 4, "00ab10fg"));
+    TEST_ASSERT_FALSE(core::digestEqualsHex(digest, 4, nullptr));
+    TEST_ASSERT_TRUE(core::isHexDigest("0123456789abcdefABCDEF00", 12));
+    TEST_ASSERT_FALSE(core::isHexDigest("0123", 3));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_epoch_reference_points);
@@ -147,5 +173,7 @@ int main() {
     RUN_TEST(test_host_allowlist);
     RUN_TEST(test_same_origin);
     RUN_TEST(test_trusted_origin_decision);
+    RUN_TEST(test_release_tag_is_url_safe);
+    RUN_TEST(test_digest_matches_hex);
     return UNITY_END();
 }

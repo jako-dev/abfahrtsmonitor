@@ -71,8 +71,68 @@ jobs:
           path: abfahrtsmonitor.bin
           if-no-files-found: error
 
+      # The device reads this file to learn what the newest release is and
+      # what the firmware image must look like (docs/firmware-updates.md).
+      - name: Write release manifest
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          NOTES: ${{ github.event.release.body }}
+        run: |
+          jq -n \
+            --arg version "${TAG#v}" \
+            --arg tag "$TAG" \
+            --argjson size "$(stat -c%s abfahrtsmonitor.bin)" \
+            --arg sha256 "$(sha256sum abfahrtsmonitor.bin | cut -d' ' -f1)" \
+            --arg notes "${NOTES:0:600}" \
+            '{version: $version, tag: $tag, size: $size, sha256: $sha256, notes: $notes}' \
+            > abfahrtsmonitor.json
+          cat abfahrtsmonitor.json
+
+      # Signs the image and the manifest when a signing key is configured.
+      # A firmware that demands signatures must never be released unsigned:
+      # devices would refuse it, so the job fails instead.
+      - name: Sign release files
+        if: github.event_name == 'release'
+        env:
+          FIRMWARE_SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          KEY_IN_FIRMWARE=no
+          if grep -q 'BEGIN PUBLIC KEY' esp32/src/update_key.h; then KEY_IN_FIRMWARE=yes; fi
+          if [ -z "${FIRMWARE_SIGNING_KEY:-}" ]; then
+            if [ "$KEY_IN_FIRMWARE" = yes ]; then
+              echo "::error::update_key.h contains a public key but the FIRMWARE_SIGNING_KEY secret is missing."
+              exit 1
+            fi
+            echo "No signing key configured: releasing unsigned."
+            exit 0
+          fi
+          KEY_FILE="$RUNNER_TEMP/signing-key.pem"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          ( umask 077; printf '%s\n' "$FIRMWARE_SIGNING_KEY" > "$KEY_FILE" )
+          if [ "$KEY_IN_FIRMWARE" = yes ]; then
+            # The key in the firmware and the signing key must be a pair.
+            python3 esp32/tools/public_key_from_header.py esp32/src/update_key.h > "$RUNNER_TEMP/expected.pem"
+            openssl pkey -in "$KEY_FILE" -pubout -out "$RUNNER_TEMP/actual.pem"
+            if ! diff -q <(openssl pkey -pubin -in "$RUNNER_TEMP/expected.pem" -outform DER | sha256sum) \
+                         <(openssl pkey -pubin -in "$RUNNER_TEMP/actual.pem" -outform DER | sha256sum); then
+              echo "::error::FIRMWARE_SIGNING_KEY does not match the public key in update_key.h."
+              exit 1
+            fi
+          fi
+          for f in abfahrtsmonitor.bin abfahrtsmonitor.json; do
+            openssl dgst -sha256 -sign "$KEY_FILE" -out "$f.sig" "$f"
+          done
+          ls -l abfahrtsmonitor.*
+
       - name: Upload firmware to release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: abfahrtsmonitor.bin
+          fail_on_unmatched_files: false
+          files: |
+            abfahrtsmonitor.bin
+            abfahrtsmonitor.json
+            abfahrtsmonitor.bin.sig
+            abfahrtsmonitor.json.sig

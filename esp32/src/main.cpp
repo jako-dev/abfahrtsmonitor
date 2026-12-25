@@ -11,6 +11,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <ESPAsyncWebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
@@ -20,11 +21,16 @@
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
 #include <ESPmDNS.h>
+#include <mbedtls/sha256.h>
 
 #include "config.h"
 #include "core_http.h"
+#include "core_manifest.h"
 #include "core_time.h"
+#include "core_version.h"
 #include "font.h"
+#include "fw_verify.h"
+#include "update_key.h"
 #include "web_portal.h"
 
 // ===== Globals =====
@@ -126,7 +132,7 @@ unsigned long lastSuccessfulFetch = 0;  // millis() of last successful API respo
 // stack and must never block: an HTTPS request there stalls every other
 // connection for the duration of the TLS handshake and can overflow the stack.
 // Handlers therefore queue the work and loop() carries it out.
-enum JobType { JOB_NONE, JOB_STATION_SEARCH, JOB_FIRMWARE_CHECK };
+enum JobType { JOB_NONE, JOB_STATION_SEARCH, JOB_FIRMWARE_CHECK, JOB_FIRMWARE_UPDATE };
 JobType jobType = JOB_NONE;
 String jobParam;
 String jobResult;
@@ -139,6 +145,26 @@ unsigned long jobFinishedAt = 0;
 unsigned long pendingRebootAt = 0;
 bool pendingFactoryReset = false;
 #define REBOOT_DELAY 800  // ms to let the response drain before restarting
+
+// ===== Firmware update state =====
+// Root certificates (Mozilla's list) that ship inside the ESP32 Arduino core.
+// Every HTTPS request of the update path is verified against them.
+extern const uint8_t CA_BUNDLE_START[] asm("_binary_x509_crt_bundle_start");
+
+// Progress of an online update, reported by /api/firmware/status. Written by
+// loop(), read by the web server task; plain words and pointers to string
+// literals only, so a torn read cannot happen.
+enum FwState { FW_IDLE, FW_CHECKING, FW_DOWNLOADING, FW_VERIFYING, FW_INSTALLED, FW_FAILED };
+volatile FwState fwState = FW_IDLE;
+volatile int fwProgress = 0;                 // percent
+const char* volatile fwError = "";           // machine-readable reason
+
+// Manual upload (/api/firmware/upload)
+bool uploadActive = false;                   // an upload request is in progress
+const char* uploadError = nullptr;           // set when the upload must be refused
+uint8_t uploadSignature[FW_MAX_SIGNATURE_SIZE];
+size_t uploadSignatureLength = 0;
+mbedtls_sha256_context uploadSha;
 
 // Set at the start of each /api/firmware/upload request once checkAuth()
 // passes; both of that endpoint's callbacks consult it (see the handler).
@@ -174,6 +200,7 @@ String urlEncode(const String& str);
 void processPendingJob();
 void runStationSearch();
 void runFirmwareCheck();
+void runFirmwareUpdate();
 bool checkAuth(AsyncWebServerRequest* request);
 bool guardWrite(AsyncWebServerRequest* request);
 String portalUrl();
@@ -998,144 +1025,131 @@ void setupWebServer() {
         request->send(202, "application/json", "{\"status\":\"pending\"}");
     });
 
-    // API: OTA update from URL (GitHub release asset)
+    // API: Install the latest release.
+    // Takes no parameters: where updates come from is fixed in the firmware
+    // (config.h), never supplied by the caller. Runs in loop(); progress is
+    // reported by /api/firmware/status.
     server.on("/api/firmware/update", HTTP_POST, [](AsyncWebServerRequest* request) {
         if (!guardWrite(request)) return;
-        if (!request->hasParam("url", true)) {
-            request->send(400, "application/json", "{\"error\":\"Missing url param\"}");
+        if (WiFi.status() != WL_CONNECTED) {
+            request->send(503, "application/json", "{\"ok\":false,\"error\":\"no_wifi\"}");
             return;
         }
-        String url = request->getParam("url", true)->value();
-        // Only this project's own release downloads. "Anything on github.com"
-        // would include a release of any repository anyone cares to create.
-        if (!url.startsWith(FW_DOWNLOAD_PREFIX) || url.indexOf("..") >= 0 || url.length() > 300) {
-            request->send(400, "application/json", "{\"error\":\"URL must be a release download of this project\"}");
+        if (jobType != JOB_NONE) {
+            request->send(429, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
             return;
         }
-
-        request->send(200, "application/json", "{\"ok\":true,\"msg\":\"Starting OTA update...\"}");
-
-        // Perform OTA in a delayed task to allow response to be sent
-        static String otaUrl;
-        otaUrl = url;
-        xTaskCreatePinnedToCore([](void* param) {
-            delay(500); // Let HTTP response finish
-            HTTPClient http;
-            http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-            http.begin(otaUrl);
-            http.setTimeout(30000);
-            http.addHeader("User-Agent", "ESP32-Abfahrtsmonitor");
-            int httpCode = http.GET();
-
-            if (httpCode != 200) {
-                Serial.printf("[OTA] Download failed, HTTP %d\n", httpCode);
-                http.end();
-                vTaskDelete(NULL);
-                return;
-            }
-
-            int contentLength = http.getSize();
-            if (contentLength <= 0) {
-                Serial.println("[OTA] Invalid content length");
-                http.end();
-                vTaskDelete(NULL);
-                return;
-            }
-
-            WiFiClient* stream = http.getStreamPtr();
-
-            // Validate the ESP32 firmware magic byte. peek() returns -1 while
-            // the socket buffer is still empty, so wait for the first byte
-            // instead of rejecting a perfectly good image.
-            unsigned long waitStart = millis();
-            while (stream->available() < 1 && millis() - waitStart < 10000) {
-                delay(10);
-            }
-            if (stream->peek() != 0xE9) {
-                Serial.println("[OTA] Invalid firmware (bad magic byte)");
-                http.end();
-                vTaskDelete(NULL);
-                return;
-            }
-
-            if (!Update.begin(contentLength)) {
-                Serial.printf("[OTA] Not enough space: %d\n", contentLength);
-                http.end();
-                vTaskDelete(NULL);
-                return;
-            }
-
-            Serial.printf("[OTA] Starting update, %d bytes\n", contentLength);
-            size_t written = Update.writeStream(*stream);
-            if (written == (size_t)contentLength) {
-                Serial.println("[OTA] Written successfully");
-            } else {
-                Serial.printf("[OTA] Written only %d/%d\n", written, contentLength);
-            }
-
-            if (Update.end()) {
-                if (Update.isFinished()) {
-                    Serial.println("[OTA] Update success! Rebooting...");
-                    delay(500);
-                    ESP.restart();
-                } else {
-                    Serial.println("[OTA] Update not finished");
-                }
-            } else {
-                Serial.printf("[OTA] Update error: %s\n", Update.errorString());
-            }
-
-            http.end();
-            vTaskDelete(NULL);
-        }, "ota_task", 8192, NULL, 1, NULL, 0);
+        fwError = "";
+        fwProgress = 0;
+        fwState = FW_CHECKING;
+        jobType = JOB_FIRMWARE_UPDATE;
+        request->send(202, "application/json", "{\"ok\":true}");
     });
 
-    // API: Manual firmware upload
+    // API: Progress of the online update
+    server.on("/api/firmware/status", HTTP_GET, [](AsyncWebServerRequest* request) {
+        if (!checkAuth(request)) return;
+        static const char* const names[] = {"idle", "checking", "downloading", "verifying", "installed", "failed"};
+        String body = "{\"state\":\"" + String(names[fwState]) + "\",\"progress\":" + String(fwProgress) +
+                      ",\"error\":\"" + String(fwError) + "\",\"signature_required\":" +
+                      (fwverify::signatureRequired(UPDATE_PUBLIC_KEY_PEM) ? "true" : "false") + "}";
+        request->send(200, "application/json", body);
+    });
+
+    // API: Manual firmware upload.
+    // Multipart form with the firmware file and, where the device requires
+    // signed updates, the matching ".sig" file sent *before* it.
     server.on("/api/firmware/upload", HTTP_POST,
         // Response handler (called after upload completes)
         [](AsyncWebServerRequest* request) {
-            // If auth failed, the upload handler below already sent 401 via
-            // guardWrite() — sending a second response
-            // to the same request is unsafe, so just stop here.
-            if (!otaUploadAuthorized) return;
-            if (Update.hasError()) {
-                request->send(500, "application/json", "{\"ok\":false,\"msg\":\"" + String(Update.errorString()) + "\"}");
+            bool wasActive = uploadActive;
+            uploadActive = false;
+            // If the request was refused, the upload handler below already
+            // answered via guardWrite() — a second response to the same
+            // request is unsafe, so just stop here.
+            if (wasActive && !otaUploadAuthorized) return;
+            if (!wasActive) {
+                // No file part at all: nothing has been checked yet.
+                if (!guardWrite(request)) return;
+                request->send(400, "application/json", "{\"ok\":false,\"error\":\"no_file\"}");
+                return;
+            }
+            if (uploadError != nullptr) {
+                request->send(400, "application/json", "{\"ok\":false,\"error\":\"" + String(uploadError) + "\"}");
+            } else if (Update.hasError()) {
+                request->send(500, "application/json", "{\"ok\":false,\"error\":\"flash_failed\"}");
             } else {
-                request->send(200, "application/json", "{\"ok\":true,\"msg\":\"Update successful! Rebooting...\"}");
+                request->send(200, "application/json", "{\"ok\":true}");
                 // Restart from loop(), after the response has been flushed —
                 // never delay() or restart inside the network task.
                 pendingRebootAt = millis() + REBOOT_DELAY;
             }
         },
-        // Upload handler (called for each chunk)
+        // Upload handler (called for each chunk of each file)
         [](AsyncWebServerRequest* request, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
-            if (index == 0) {
-                // Checked once per upload, before a single byte is written to
-                // flash — never trust a later chunk just because index==0 passed.
+            if (!uploadActive) {
+                // First chunk of this request. Checked once per upload,
+                // before a single byte is written to flash.
+                uploadActive = true;
+                uploadError = nullptr;
+                uploadSignatureLength = 0;
                 otaUploadAuthorized = guardWrite(request);
-                if (!otaUploadAuthorized) return;
+                // A connection that drops half-way must not leave a
+                // half-written update or a stale "in progress" behind.
+                request->onDisconnect([]() {
+                    uploadActive = false;
+                    if (Update.isRunning()) Update.abort();
+                });
+            }
+            if (!otaUploadAuthorized || uploadError != nullptr) return;
 
+            if (filename.endsWith(".sig")) {
+                if (index + len > sizeof(uploadSignature)) {
+                    uploadError = "bad_signature";
+                    return;
+                }
+                memcpy(uploadSignature + index, data, len);
+                uploadSignatureLength = index + len;
+                return;
+            }
+
+            if (index == 0) {
                 Serial.printf("[OTA] Upload start: %s\n", filename.c_str());
-                // Validate magic byte
-                if (len > 0 && data[0] != 0xE9) {
-                    Serial.println("[OTA] Invalid firmware file");
-                    Update.abort();
+                if (len == 0 || data[0] != 0xE9) {
+                    uploadError = "not_firmware";
                     return;
                 }
                 if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
                     Serial.printf("[OTA] Begin failed: %s\n", Update.errorString());
+                    uploadError = "flash_failed";
                     return;
                 }
+                mbedtls_sha256_init(&uploadSha);
+                mbedtls_sha256_starts_ret(&uploadSha, 0);
             }
-            if (!otaUploadAuthorized) return;
-            if (Update.isRunning()) {
-                if (Update.write(data, len) != len) {
-                    Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
-                }
+            if (!Update.isRunning()) return;
+            mbedtls_sha256_update_ret(&uploadSha, data, len);
+            if (Update.write(data, len) != len) {
+                Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
+                Update.abort();
+                uploadError = "flash_failed";
+                return;
             }
             if (final) {
+                uint8_t digest[32];
+                mbedtls_sha256_finish_ret(&uploadSha, digest);
+                mbedtls_sha256_free(&uploadSha);
+                // The new firmware only becomes the one to boot in
+                // Update.end(); refusing here leaves the running one in place.
+                if (fwverify::signatureRequired(UPDATE_PUBLIC_KEY_PEM) &&
+                    !fwverify::verifyDigest(UPDATE_PUBLIC_KEY_PEM, digest, uploadSignature, uploadSignatureLength)) {
+                    Serial.println("[OTA] Upload refused: signature missing or wrong");
+                    Update.abort();
+                    uploadError = uploadSignatureLength == 0 ? "signature_missing" : "bad_signature";
+                    return;
+                }
                 if (Update.end(true)) {
-                    Serial.printf("[OTA] Upload complete: %u bytes\n", index + len);
+                    Serial.printf("[OTA] Upload complete: %u bytes\n", (unsigned)(index + len));
                 } else {
                     Serial.printf("[OTA] Upload end failed: %s\n", Update.errorString());
                 }
@@ -1177,6 +1191,11 @@ void processPendingJob() {
     switch (jobType) {
         case JOB_STATION_SEARCH: runStationSearch(); break;
         case JOB_FIRMWARE_CHECK: runFirmwareCheck(); break;
+        case JOB_FIRMWARE_UPDATE:
+            // Reports through /api/firmware/status, not through /api/job.
+            runFirmwareUpdate();
+            jobType = JOB_NONE;
+            return;
         default: break;
     }
     jobFinishedAt = millis();
@@ -1221,6 +1240,114 @@ void runStationSearch() {
     http.end();
 }
 
+// ===== Firmware updates =====
+// Where updates come from is fixed here and in config.h. Every request is
+// HTTPS with certificate verification; redirects are followed by hand so that
+// each hop is checked to be HTTPS and gets a fresh, verified connection.
+
+// GET `url`, following up to FW_MAX_REDIRECTS redirects. On HTTP 200 the body
+// can be read from http.getStream(). HTTP/1.0 so the body is never chunked.
+int httpsGet(HTTPClient& http, WiFiClientSecure& client, String url) {
+    for (int hop = 0; hop <= FW_MAX_REDIRECTS; hop++) {
+        if (!url.startsWith("https://")) return -1;
+        client.stop();
+        client.setCACertBundle(CA_BUNDLE_START);
+        http.useHTTP10(true);
+        http.setReuse(false);
+        http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+        http.setTimeout(15000);
+        http.setUserAgent(FW_USER_AGENT);
+        if (!http.begin(client, url)) return -1;
+        int code = http.GET();
+        if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) return code;
+        url = http.getLocation();
+        http.end();
+    }
+    return -1;
+}
+
+// Read a small response body into `buffer`. False if it does not fit or the
+// connection stalls.
+bool readSmallBody(HTTPClient& http, uint8_t* buffer, size_t capacity, size_t& length) {
+    length = 0;
+    int expected = http.getSize();
+    if (expected > (int)capacity) return false;
+    WiFiClient* stream = http.getStreamPtr();
+    unsigned long lastData = millis();
+    while ((expected < 0 || (int)length < expected) && (stream->connected() || stream->available())) {
+        int n = stream->available();
+        if (n <= 0) {
+            if (millis() - lastData > 10000) return false;
+            delay(5);
+            continue;
+        }
+        if (length + n > capacity) return false;
+        length += stream->readBytes(buffer + length, n);
+        lastData = millis();
+    }
+    return expected < 0 || (int)length == expected;
+}
+
+struct FirmwareManifest {
+    String version;   // "1.2.3"
+    String tag;       // release tag the files belong to, e.g. "v1.2.3"
+    String sha256;    // of the firmware image, hex
+    String notes;
+    uint32_t size = 0;
+};
+
+// Fetch and check the manifest of the latest release. Returns nullptr on
+// success, otherwise a machine-readable reason.
+const char* fetchManifest(FirmwareManifest& manifest) {
+    static uint8_t body[FW_MAX_MANIFEST_SIZE];
+    size_t bodyLength = 0;
+    {
+        WiFiClientSecure client;
+        HTTPClient http;
+        int code = httpsGet(http, client, FW_LATEST_URL FW_MANIFEST_NAME);
+        if (code == 404) { http.end(); return "no_release"; }
+        if (code != 200) { http.end(); return code < 0 ? "connection_failed" : "server_error"; }
+        bool ok = readSmallBody(http, body, sizeof(body), bodyLength);
+        http.end();
+        if (!ok) return "bad_manifest";
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body, bodyLength)) return "bad_manifest";
+    manifest.version = doc["version"] | "";
+    manifest.tag = doc["tag"] | "";
+    manifest.sha256 = doc["sha256"] | "";
+    manifest.notes = doc["notes"] | "";
+    manifest.size = doc["size"] | 0;
+    if (!core::isValidVersion(manifest.version.c_str()) ||
+        !core::isSafeReleaseTag(manifest.tag.c_str()) ||
+        !core::isHexDigest(manifest.sha256.c_str(), 32) ||
+        manifest.size == 0 || manifest.size > FW_MAX_IMAGE_SIZE) {
+        return "bad_manifest";
+    }
+
+    // With a key compiled in, the manifest must be signed. That covers the
+    // version (no replaying an old release as "new") and, through the
+    // checksum, the firmware itself.
+    if (fwverify::signatureRequired(UPDATE_PUBLIC_KEY_PEM)) {
+        uint8_t signature[FW_MAX_SIGNATURE_SIZE];
+        size_t signatureLength = 0;
+        WiFiClientSecure client;
+        HTTPClient http;
+        int code = httpsGet(http, client,
+                            String(FW_DOWNLOAD_PREFIX) + manifest.tag + "/" FW_MANIFEST_NAME ".sig");
+        bool ok = (code == 200) && readSmallBody(http, signature, sizeof(signature), signatureLength);
+        http.end();
+        if (!ok) return "signature_missing";
+        uint8_t digest[32];
+        mbedtls_sha256_ret(body, bodyLength, digest, 0);
+        if (!fwverify::verifyDigest(UPDATE_PUBLIC_KEY_PEM, digest, signature, signatureLength)) {
+            return "bad_signature";
+        }
+    }
+    return nullptr;
+}
+
 void runFirmwareCheck() {
     if (WiFi.status() != WL_CONNECTED) {
         jobHttpCode = 503;
@@ -1228,60 +1355,114 @@ void runFirmwareCheck() {
         return;
     }
 
-    HTTPClient http;
-    http.begin(GITHUB_RELEASE_URL);
-    http.setTimeout(10000);
-    http.addHeader("User-Agent", "ESP32-Abfahrtsmonitor");
-    int code = http.GET();
-    if (code != 200) {
-        jobHttpCode = 502;
-        jobResult = "null";
-        http.end();
-        return;
-    }
-
-    // The GitHub release payload is tens of kilobytes; filter it down while
-    // streaming so it never has to fit in RAM as a String.
-    JsonDocument filter;
-    filter["tag_name"] = true;
-    filter["name"] = true;
-    filter["body"] = true;
-    JsonObject asset = filter["assets"].add<JsonObject>();
-    asset["name"] = true;
-    asset["browser_download_url"] = true;
-
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, http.getStream(),
-                                              DeserializationOption::Filter(filter));
-    http.end();
-
-    if (err) {
-        jobHttpCode = 500;
-        jobResult = "null";
-        return;
-    }
-
-    String tagName = doc["tag_name"] | "";
-    String downloadUrl = "";
-    for (JsonObject a : doc["assets"].as<JsonArray>()) {
-        String assetName = a["name"].as<String>();
-        if (assetName == FW_ASSET_NAME) {
-            downloadUrl = a["browser_download_url"].as<String>();
-            break;
-        }
-    }
+    FirmwareManifest manifest;
+    const char* error = fetchManifest(manifest);
 
     JsonDocument resp;
     resp["current_version"] = FW_VERSION;
-    resp["latest_version"] = tagName;
-    resp["release_name"] = doc["name"] | tagName;
-    resp["release_notes"] = doc["body"] | "";
-    resp["download_url"] = downloadUrl;
-    resp["update_available"] =
-        (tagName != "" && tagName != "v" + String(FW_VERSION) && tagName != String(FW_VERSION));
-
+    resp["signature_required"] = fwverify::signatureRequired(UPDATE_PUBLIC_KEY_PEM);
+    if (error != nullptr) {
+        resp["error"] = error;
+        resp["update_available"] = false;
+    } else {
+        resp["latest_version"] = manifest.version;
+        resp["release_notes"] = manifest.notes;
+        resp["update_available"] = core::isNewerVersion(manifest.version.c_str(), FW_VERSION);
+    }
     jobHttpCode = 200;
     serializeJson(resp, jobResult);
+}
+
+static void showUpdateProgress(int percent) {
+    char text[20];
+    snprintf(text, sizeof(text), "Update %d%%", percent);
+    matrix->clearScreen();
+    renderTextCentered(text, matrix->color565(255, 204, 0));
+}
+
+// Download and install the latest release. Blocks loop() for the duration of
+// the download and feeds the watchdog itself.
+static const char* installLatestFirmware() {
+    FirmwareManifest manifest;
+    const char* error = fetchManifest(manifest);
+    if (error != nullptr) return error;
+    if (!core::isNewerVersion(manifest.version.c_str(), FW_VERSION)) return "up_to_date";
+    esp_task_wdt_reset();
+
+    WiFiClientSecure client;
+    HTTPClient http;
+    int code = httpsGet(http, client, String(FW_DOWNLOAD_PREFIX) + manifest.tag + "/" FW_ASSET_NAME);
+    if (code != 200) { http.end(); return code < 0 ? "connection_failed" : "server_error"; }
+    int announced = http.getSize();
+    if (announced >= 0 && (uint32_t)announced != manifest.size) { http.end(); return "size_mismatch"; }
+
+    if (!Update.begin(manifest.size)) { http.end(); return "flash_failed"; }
+
+    fwState = FW_DOWNLOADING;
+    showUpdateProgress(0);
+    static uint8_t chunk[1024];
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts_ret(&sha, 0);
+    WiFiClient* stream = http.getStreamPtr();
+    uint32_t received = 0;
+    unsigned long lastData = millis();
+    error = nullptr;
+    while (received < manifest.size) {
+        esp_task_wdt_reset();
+        int available = stream->available();
+        if (available <= 0) {
+            if (!stream->connected() || millis() - lastData > 20000) { error = "download_interrupted"; break; }
+            delay(5);
+            continue;
+        }
+        size_t want = min((size_t)available, min(sizeof(chunk), (size_t)(manifest.size - received)));
+        size_t got = stream->readBytes(chunk, want);
+        if (got == 0) continue;
+        lastData = millis();
+        if (received == 0 && chunk[0] != 0xE9) { error = "not_firmware"; break; }
+        mbedtls_sha256_update_ret(&sha, chunk, got);
+        if (Update.write(chunk, got) != got) { error = "flash_failed"; break; }
+        received += got;
+        int percent = (int)((uint64_t)received * 100 / manifest.size);
+        if (percent != fwProgress) {
+            fwProgress = percent;
+            if (percent % 5 == 0) showUpdateProgress(percent);
+        }
+    }
+    http.end();
+
+    uint8_t digest[32];
+    mbedtls_sha256_finish_ret(&sha, digest);
+    mbedtls_sha256_free(&sha);
+
+    if (error == nullptr) {
+        fwState = FW_VERIFYING;
+        // The checksum comes from the manifest, which is signed when a key is
+        // configured. Only a matching image is made the one to boot.
+        if (!core::digestEqualsHex(digest, 32, manifest.sha256.c_str())) error = "checksum_mismatch";
+    }
+    if (error != nullptr) {
+        Update.abort();
+        return error;
+    }
+    if (!Update.end(false)) return "flash_failed";
+    return nullptr;
+}
+
+void runFirmwareUpdate() {
+    const char* error = (WiFi.status() == WL_CONNECTED) ? installLatestFirmware() : "no_wifi";
+    if (error != nullptr) {
+        Serial.printf("[OTA] Update failed: %s\n", error);
+        fwError = error;
+        fwState = FW_FAILED;
+        lastFetchTime = 0;  // back to departures
+        return;
+    }
+    Serial.println("[OTA] Update installed, restarting");
+    fwProgress = 100;
+    fwState = FW_INSTALLED;
+    pendingRebootAt = millis() + REBOOT_DELAY;
 }
 
 // ===== BVG API =====
