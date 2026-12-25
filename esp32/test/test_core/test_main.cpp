@@ -2,6 +2,7 @@
 // Run with:  pio test -e native
 #include <unity.h>
 
+#include "core_http.h"
 #include "core_time.h"
 #include "core_version.h"
 
@@ -88,6 +89,50 @@ static void test_only_strictly_newer_is_an_update() {
     TEST_ASSERT_FALSE(core::isNewerVersion("1..2", "1.0.0"));
 }
 
+static void test_host_allowlist() {
+    const char* allowed[] = {"192.168.1.50", "abfahrtsmonitor.local", "", nullptr, "192.168.4.1"};
+    const int n = 5;
+    TEST_ASSERT_TRUE(core::isAllowedHost("192.168.1.50", allowed, n));
+    TEST_ASSERT_TRUE(core::isAllowedHost("192.168.1.50:80", allowed, n));
+    TEST_ASSERT_TRUE(core::isAllowedHost("Abfahrtsmonitor.LOCAL", allowed, n));
+    TEST_ASSERT_TRUE(core::isAllowedHost("abfahrtsmonitor.local.", allowed, n));
+    TEST_ASSERT_TRUE(core::isAllowedHost("192.168.4.1", allowed, n));
+    // DNS rebinding: the attacker's own name, pointed at the device.
+    TEST_ASSERT_FALSE(core::isAllowedHost("evil.example", allowed, n));
+    TEST_ASSERT_FALSE(core::isAllowedHost("abfahrtsmonitor.local.evil.example", allowed, n));
+    TEST_ASSERT_FALSE(core::isAllowedHost("192.168.1.5", allowed, n));
+    TEST_ASSERT_FALSE(core::isAllowedHost("", allowed, n));
+    TEST_ASSERT_FALSE(core::isAllowedHost(nullptr, allowed, n));
+    TEST_ASSERT_FALSE(core::isAllowedHost("192.168.1.50:99999", allowed, n));
+    TEST_ASSERT_FALSE(core::isAllowedHost("user@192.168.1.50", allowed, n));
+}
+
+static void test_same_origin() {
+    TEST_ASSERT_TRUE(core::isSameOrigin("http://abfahrtsmonitor.local", "abfahrtsmonitor.local"));
+    TEST_ASSERT_TRUE(core::isSameOrigin("http://192.168.1.50/", "192.168.1.50:80"));
+    TEST_ASSERT_TRUE(core::isSameOrigin("HTTP://Abfahrtsmonitor.local/page?x=1", "abfahrtsmonitor.local"));
+    // Cross-site form post.
+    TEST_ASSERT_FALSE(core::isSameOrigin("https://evil.example", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin("http://evil.example", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin("http://abfahrtsmonitor.local.evil.example", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin("http://evil.example/http://abfahrtsmonitor.local", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin("http://abfahrtsmonitor.local@evil.example", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin("http://abfahrtsmonitor.local:8080", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin("null", "abfahrtsmonitor.local"));     // sandboxed iframe
+    TEST_ASSERT_FALSE(core::isSameOrigin("", "abfahrtsmonitor.local"));
+    TEST_ASSERT_FALSE(core::isSameOrigin(nullptr, "abfahrtsmonitor.local"));
+}
+
+static void test_trusted_origin_decision() {
+    const char* host = "192.168.1.50";
+    TEST_ASSERT_TRUE(core::isTrustedOrigin("http://192.168.1.50", nullptr, host));
+    TEST_ASSERT_FALSE(core::isTrustedOrigin("http://evil.example", "http://192.168.1.50/", host));  // Origin wins
+    TEST_ASSERT_TRUE(core::isTrustedOrigin(nullptr, "http://192.168.1.50/", host));
+    TEST_ASSERT_FALSE(core::isTrustedOrigin("", "http://evil.example/", host));
+    TEST_ASSERT_FALSE(core::isTrustedOrigin("null", nullptr, host));
+    TEST_ASSERT_TRUE(core::isTrustedOrigin(nullptr, nullptr, host));    // curl, scripts
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_epoch_reference_points);
@@ -99,5 +144,8 @@ int main() {
     RUN_TEST(test_plausible_epoch);
     RUN_TEST(test_version_ordering);
     RUN_TEST(test_only_strictly_newer_is_an_update);
+    RUN_TEST(test_host_allowlist);
+    RUN_TEST(test_same_origin);
+    RUN_TEST(test_trusted_origin_decision);
     return UNITY_END();
 }

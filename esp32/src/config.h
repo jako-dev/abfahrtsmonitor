@@ -28,6 +28,8 @@
 #define AP_SSID "Abfahrtsmonitor"
 #define AP_PASSWORD ""  // Open AP for setup
 #define WIFI_CONNECT_TIMEOUT 15000  // ms
+// mDNS name: the portal is reachable as http://<DEVICE_HOSTNAME>.local/
+#define DEVICE_HOSTNAME "abfahrtsmonitor"
 
 // ===== BVG API =====
 // Default API host (can be changed at runtime)
@@ -40,6 +42,14 @@
 #define SCROLL_SPEED 50           // ms between scroll steps
 #define MAX_STATIONS 5            // Max saved stations
 #define DISPLAY_ROWS 3            // Rows visible at once on 32px height
+#define MAX_WALK_TIME 30          // Minutes
+#define MAX_STATION_ID_LENGTH 128   // Transitous IDs are long feed-prefixed strings
+#define MAX_STATION_NAME_LENGTH 96
+// Brightness limit (0-255 scale). Two 64x32 P3 panels draw up to 4.8 A at
+// full white and full brightness, 5.3 A with the ESP32 — more than the 5 A
+// the DC jack of the reference build is rated for. 230 keeps it below that.
+#define MIN_BRIGHTNESS 5
+#define MAX_BRIGHTNESS 230
 
 // ===== EEPROM/Preferences =====
 #define PREFS_NAMESPACE "bvg"
@@ -58,5 +68,7 @@
 #define GITHUB_REPO "abfahrtsmonitor"
 // GitHub API endpoint for latest release
 #define GITHUB_RELEASE_URL "https://api.github.com/repos/" GITHUB_OWNER "/" GITHUB_REPO "/releases/latest"
+// The only place a firmware image may be downloaded from
+#define FW_DOWNLOAD_PREFIX "https://github.com/" GITHUB_OWNER "/" GITHUB_REPO "/releases/download/"
 // Expected firmware asset filename in the release
 #define FW_ASSET_NAME "abfahrtsmonitor.bin"

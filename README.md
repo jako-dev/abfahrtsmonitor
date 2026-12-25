@@ -421,7 +421,8 @@ the device fetches departures itself and serves its own configuration page.
 - Watchdog that reboots the device if it hangs for 60 seconds
 - Factory reset from the configuration page or by holding the BOOT button for
   five seconds
-- Optional password protection for the configuration page, off by default
+- Password protection for the configuration page, set up together with the
+  WiFi; requests from other websites and under foreign host names are refused
 
 ### Components
 
@@ -489,8 +490,10 @@ artifact.
 1. Power on. The ESP32 opens the WiFi network **"Abfahrtsmonitor"** (no
    password) and the panel shows the network name and IP address.
 2. Connect with a phone or laptop. The captive portal opens.
-3. Enter your WiFi credentials. The device restarts and joins your network.
-4. Open `http://abfahrtsmonitor.local` or the device's IP address.
+3. Enter your WiFi credentials and choose a **device password** (at least 8
+   characters). The device restarts and joins your network.
+4. Open `http://abfahrtsmonitor.local` or the device's IP address and sign in
+   with user `admin` and the device password.
 5. Search for stations and add them. The panel starts showing departures.
 
 If the device cannot join the saved network within 15 seconds of starting, it
@@ -507,10 +510,10 @@ device. No reflashing is needed.
 | Data source | BVG or VBB |
 | Number of departures | 3, 6, 9, 12 or 15 per station |
 | Scrolling | On/off (off by default, showing the next three), step time 1.5–8 s |
-| Brightness | 5–255 |
+| Brightness | 5–230 (capped so two panels stay below 5 A, see `MAX_BRIGHTNESS` in `config.h`) |
 | Transport filters | Per type, same set as the web app |
 | Night mode | Display and polling off between two full hours |
-| Security | Optional password for the configuration page (HTTP Basic Auth, user `admin`) |
+| Security | Password for the configuration page (HTTP Basic Auth, user `admin`), chosen during setup |
 | Firmware | Check for a release, install it, or upload a `.bin` |
 | Factory reset | Wipes all settings, including WiFi credentials |
 
@@ -642,11 +645,17 @@ into a public `config.json`.
 
 **Hardware display.** Treat it as a device for a trusted home network:
 
-- The configuration page has **no authentication by default**. Anyone who can
-  reach the device on the network can change its settings, trigger a factory
-  reset or flash new firmware. A password can be set in the *Sicherheit* card
-  (user name `admin`), which puts HTTP Basic Auth in front of the page and its
-  endpoints. There is no recovery for a lost password short of a factory reset.
+- The configuration page and its endpoints are protected by a **device
+  password** (HTTP Basic Auth, user name `admin`) that is chosen during
+  first-time setup. It can be changed or switched off in the *Sicherheit*
+  card. A device that was set up with firmware older than this behaviour has
+  no password until one is set there. After five wrong passwords in a row the
+  device refuses logins for 30 seconds. There is no recovery for a lost
+  password short of a factory reset (hold BOOT for five seconds).
+- The device only answers requests addressed to **its own IP address or
+  `abfahrtsmonitor.local`**, and refuses changes that another website tries to
+  send through your browser. If you put it behind a reverse proxy under a
+  different host name, the proxy has to pass the device's own name as `Host`.
 - The page is served over **plain HTTP**, so the password and the WiFi
   credentials entered during setup cross the network unencrypted.
 - The **setup network is open**. While the device is in setup mode, anyone in

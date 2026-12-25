@@ -22,6 +22,7 @@
 #include <ESPmDNS.h>
 
 #include "config.h"
+#include "core_http.h"
 #include "core_time.h"
 #include "font.h"
 #include "web_portal.h"
@@ -90,12 +91,12 @@ struct TransportFilters {
 TransportFilters filters;
 
 // ===== Config Page Authentication =====
-// Off by default — the device works exactly as before until the user opts
-// in from the portal's "Sicherheit" card. When enabled, standard HTTP Basic
-// Auth guards the config page and every state-changing endpoint; captive
-// portal detection and read-only status/version endpoints stay open so the
-// initial WiFi setup flow keeps working.
+// HTTP Basic Auth for the config page and every API endpoint. A new device
+// asks for the password during first-time setup; a device set up with older
+// firmware stays open until its owner sets one in the "Sicherheit" card.
 #define AUTH_USERNAME "admin"
+#define AUTH_MIN_PASSWORD_LENGTH 8
+#define AUTH_MAX_PASSWORD_LENGTH 64
 bool authEnabled = false;
 String authPassword = "";
 
@@ -171,6 +172,8 @@ void processPendingJob();
 void runStationSearch();
 void runFirmwareCheck();
 bool checkAuth(AsyncWebServerRequest* request);
+bool guardWrite(AsyncWebServerRequest* request);
+String portalUrl();
 
 // ===== Setup =====
 void setup() {
@@ -212,7 +215,7 @@ void setup() {
         syncNTP();
 
         // Start mDNS
-        if (MDNS.begin("abfahrtsmonitor")) {
+        if (MDNS.begin(DEVICE_HOSTNAME)) {
             MDNS.addService("http", "tcp", 80);
             Serial.println("[mDNS] http://abfahrtsmonitor.local");
         }
@@ -423,18 +426,93 @@ void syncNTP() {
     }
 }
 
-// Guards a handler behind HTTP Basic Auth once the user has enabled it in
-// the portal's "Sicherheit" card. A no-op while auth is off (the default),
-// so existing devices behave exactly as before until someone opts in.
-// The settings handler only ever lets authEnabled become true together with
-// a non-empty password, so there is no "enabled but no password" state here.
+// The address the portal is canonically reached at right now.
+String portalUrl() {
+    IPAddress ip = (appMode == MODE_AP_SETUP) ? WiFi.softAPIP() : WiFi.localIP();
+    return "http://" + ip.toString() + "/";
+}
+
+// Is the request addressed to this device by one of its own names?
+// Defends against DNS rebinding — see core_http.h.
+bool isOwnHost(AsyncWebServerRequest* request) {
+    const String sta = WiFi.localIP().toString();
+    const String ap = WiFi.softAPIP().toString();
+    const char* allowed[] = {
+        sta == "0.0.0.0" ? "" : sta.c_str(),
+        ap == "0.0.0.0" ? "" : ap.c_str(),
+        DEVICE_HOSTNAME ".local",
+        DEVICE_HOSTNAME
+    };
+    return core::isAllowedHost(request->host().c_str(), allowed, 4);
+}
+
+// Repeated wrong passwords are slowed down: after AUTH_MAX_FAILURES in a row
+// every attempt is refused for AUTH_LOCKOUT_MS, so guessing over the network
+// is limited to a handful of tries per minute.
+#define AUTH_MAX_FAILURES 5
+#define AUTH_LOCKOUT_MS 30000
+int authFailures = 0;
+unsigned long authLockedUntil = 0;  // 0 = not locked
+
+// Gate for every page and API endpoint.
+//
+// 1. The request must name this device in its Host header.
+// 2. If a password is set and enabled, it must be supplied.
+//
+// A new device asks for a password during first-time setup (see /api/wifi).
+// A device that was set up before that existed keeps working without one
+// until its owner sets it in the portal's "Sicherheit" card.
 bool checkAuth(AsyncWebServerRequest* request) {
+    if (!isOwnHost(request)) {
+        // In setup mode every hostname resolves to us (captive portal), so a
+        // phone's connectivity probe lands here under a foreign name. Send it
+        // to the real address instead of serving content under that name.
+        if (request->method() == HTTP_GET) request->redirect(portalUrl());
+        else request->send(403, "application/json", "{\"ok\":false,\"msg\":\"Unknown host\"}");
+        return false;
+    }
     if (!authEnabled) return true;
+
+    if (authLockedUntil != 0) {
+        if ((long)(millis() - authLockedUntil) < 0) {
+            request->send(429, "application/json", "{\"ok\":false,\"msg\":\"Too many attempts, try again shortly\"}");
+            return false;
+        }
+        authLockedUntil = 0;
+    }
     if (!request->authenticate(AUTH_USERNAME, authPassword.c_str())) {
+        // A browser's first request carries no credentials at all; only a
+        // request that tried and failed counts as an attempt.
+        if (request->hasHeader("Authorization") && ++authFailures >= AUTH_MAX_FAILURES) {
+            authFailures = 0;
+            authLockedUntil = millis() + AUTH_LOCKOUT_MS;
+            if (authLockedUntil == 0) authLockedUntil = 1;
+        }
         request->requestAuthentication();
         return false;
     }
+    authFailures = 0;
     return true;
+}
+
+// Gate for every endpoint that changes something. On top of checkAuth(), the
+// request must not have been sent by another website — see core_http.h.
+bool guardWrite(AsyncWebServerRequest* request) {
+    const String& origin = request->header("Origin");
+    const String& referer = request->header("Referer");
+    if (!core::isTrustedOrigin(origin.c_str(), referer.c_str(), request->host().c_str())) {
+        request->send(403, "application/json", "{\"ok\":false,\"msg\":\"Cross-site request refused\"}");
+        return false;
+    }
+    return checkAuth(request);
+}
+
+// Read a text parameter, trimmed. False if it is missing, empty or too long.
+bool boundedParam(AsyncWebServerRequest* request, const char* name, size_t maxLength, String& out) {
+    if (!request->hasParam(name, true)) return false;
+    out = request->getParam(name, true)->value();
+    out.trim();
+    return out.length() > 0 && out.length() <= maxLength;
 }
 
 // ===== Web Server =====
@@ -448,13 +526,13 @@ void setupWebServer() {
 
     // Captive portal detection endpoints
     server.on("/generate_204", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->redirect("/");
+        request->redirect(portalUrl());
     });
     server.on("/hotspot-detect.html", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->redirect("/");
+        request->redirect(portalUrl());
     });
     server.on("/fwlink", HTTP_GET, [](AsyncWebServerRequest* request) {
-        request->redirect("/");
+        request->redirect(portalUrl());
     });
 
     // API: Get current status
@@ -465,12 +543,15 @@ void setupWebServer() {
         doc["wifi_connected"] = (WiFi.status() == WL_CONNECTED);
         doc["wifi_ssid"] = wifiSSID;
         doc["ip"] = WiFi.localIP().toString();
-        doc["hostname"] = "abfahrtsmonitor.local";
+        doc["hostname"] = DEVICE_HOSTNAME ".local";
         doc["station_count"] = stationCount;
         doc["departure_count"] = departureCount;
         doc["uptime_seconds"] = millis() / 1000;
         doc["data_stale"] = (lastSuccessfulFetch > 0 && millis() - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
         doc["free_heap"] = ESP.getFreeHeap();
+        doc["auth_enabled"] = authEnabled;
+        // Lets the portal ask for a device password during first-time setup.
+        doc["needs_admin_password"] = (authPassword.length() == 0);
         
         JsonArray stArr = doc["stations"].to<JsonArray>();
         for (int i = 0; i < stationCount; i++) {
@@ -487,16 +568,39 @@ void setupWebServer() {
 
     // API: Save WiFi credentials
     server.on("/api/wifi", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
-        if (request->hasParam("ssid", true) && request->hasParam("password", true)) {
-            wifiSSID = request->getParam("ssid", true)->value();
-            wifiPassword = request->getParam("password", true)->value();
-            saveSettings();
-            request->send(200, "application/json", "{\"ok\":true,\"msg\":\"WiFi saved. Restarting...\"}");
-            pendingRebootAt = millis() + REBOOT_DELAY;
-        } else {
+        if (!guardWrite(request)) return;
+        String ssid;
+        if (!boundedParam(request, "ssid", 32, ssid) || !request->hasParam("password", true)) {
             request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Missing ssid or password\"}");
+            return;
         }
+        String password = request->getParam("password", true)->value();
+        if (password.length() > 64) {
+            request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Password too long\"}");
+            return;
+        }
+
+        // First-time setup happens on an open hotspot, and afterwards the
+        // portal is reachable by everyone on the home network. Choosing a
+        // device password is therefore part of setting it up. Only asked for
+        // while none has ever been set.
+        if (authPassword.length() == 0) {
+            String admin = request->hasParam("admin_password", true)
+                ? request->getParam("admin_password", true)->value() : String();
+            if (admin.length() < AUTH_MIN_PASSWORD_LENGTH || admin.length() > AUTH_MAX_PASSWORD_LENGTH) {
+                request->send(400, "application/json",
+                    "{\"ok\":false,\"code\":\"need_admin_password\",\"msg\":\"Choose a device password of 8 to 64 characters\"}");
+                return;
+            }
+            authPassword = admin;
+            authEnabled = true;
+        }
+
+        wifiSSID = ssid;
+        wifiPassword = password;
+        saveSettings();
+        request->send(200, "application/json", "{\"ok\":true,\"msg\":\"WiFi saved. Restarting...\"}");
+        pendingRebootAt = millis() + REBOOT_DELAY;
     });
 
     // API: Scan WiFi networks.
@@ -576,13 +680,18 @@ void setupWebServer() {
 
     // API: Add station
     server.on("/api/stations", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
+        if (!guardWrite(request)) return;
         if (request->hasParam("id", true) && request->hasParam("name", true)) {
             if (stationCount >= MAX_STATIONS) {
                 request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Max stations reached\"}");
                 return;
             }
-            String id = request->getParam("id", true)->value();
+            String id, name;
+            if (!boundedParam(request, "id", MAX_STATION_ID_LENGTH, id) ||
+                !boundedParam(request, "name", MAX_STATION_NAME_LENGTH, name)) {
+                request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Invalid id or name\"}");
+                return;
+            }
             // Check for duplicate
             for (int i = 0; i < stationCount; i++) {
                 if (stations[i].id == id) {
@@ -591,10 +700,11 @@ void setupWebServer() {
                 }
             }
             stations[stationCount].id = id;
-            stations[stationCount].name = request->getParam("name", true)->value();
+            stations[stationCount].name = name;
             stations[stationCount].walkTime = 0;
             if (request->hasParam("walk_time", true)) {
-                stations[stationCount].walkTime = request->getParam("walk_time", true)->value().toInt();
+                stations[stationCount].walkTime =
+                    constrain((int)request->getParam("walk_time", true)->value().toInt(), 0, MAX_WALK_TIME);
             }
             stationCount++;
             saveSettings();
@@ -607,7 +717,7 @@ void setupWebServer() {
 
     // API: Remove station
     server.on("/api/stations/remove", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
+        if (!guardWrite(request)) return;
         if (request->hasParam("id", true)) {
             String id = request->getParam("id", true)->value();
             int found = -1;
@@ -632,12 +742,11 @@ void setupWebServer() {
 
     // API: Update station walk time
     server.on("/api/stations/walktime", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
+        if (!guardWrite(request)) return;
         if (request->hasParam("id", true) && request->hasParam("walk_time", true)) {
             String id = request->getParam("id", true)->value();
             int wt = request->getParam("walk_time", true)->value().toInt();
-            if (wt < 0) wt = 0;
-            if (wt > 30) wt = 30;
+            wt = constrain(wt, 0, MAX_WALK_TIME);
             for (int i = 0; i < stationCount; i++) {
                 if (stations[i].id == id) {
                     stations[i].walkTime = wt;
@@ -664,6 +773,7 @@ void setupWebServer() {
         doc["sleep_start"] = sleepStartHour;
         doc["sleep_end"] = sleepEndHour;
         doc["brightness"] = brightnessSetting;
+        doc["brightness_max"] = MAX_BRIGHTNESS;
         doc["api_host"] = apiHost;
         doc["filter_suburban"] = filters.suburban;
         doc["filter_subway"] = filters.subway;
@@ -681,7 +791,7 @@ void setupWebServer() {
 
     // Settings POST
     server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
+        if (!guardWrite(request)) return;
         bool changed = false;
         if (request->hasParam("dep_count", true)) {
             int val = request->getParam("dep_count", true)->value().toInt();
@@ -721,8 +831,10 @@ void setupWebServer() {
         }
         if (request->hasParam("brightness", true)) {
             int val = request->getParam("brightness", true)->value().toInt();
-            if (val >= 5 && val <= 255) {
-                brightnessSetting = val;
+            if (val >= MIN_BRIGHTNESS && val <= 255) {
+                // Values above the limit (an older portal page, a script) are
+                // capped rather than refused.
+                brightnessSetting = min(val, MAX_BRIGHTNESS);
                 matrix->setBrightness8(brightnessSetting);
                 changed = true;
             }
@@ -761,6 +873,10 @@ void setupWebServer() {
         if (request->hasParam("auth_password", true)) {
             String val = request->getParam("auth_password", true)->value();
             if (val.length() > 0) {
+                if (val.length() < AUTH_MIN_PASSWORD_LENGTH || val.length() > AUTH_MAX_PASSWORD_LENGTH) {
+                    request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Password must be 8 to 64 characters\"}");
+                    return;
+                }
                 authPassword = val;
                 changed = true;
             }
@@ -788,7 +904,7 @@ void setupWebServer() {
 
     // API: Factory reset
     server.on("/api/factory-reset", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
+        if (!guardWrite(request)) return;
         request->send(200, "application/json", "{\"ok\":true,\"msg\":\"Factory reset. Rebooting...\"}");
         pendingFactoryReset = true;
         pendingRebootAt = millis() + REBOOT_DELAY;
@@ -815,15 +931,16 @@ void setupWebServer() {
 
     // API: OTA update from URL (GitHub release asset)
     server.on("/api/firmware/update", HTTP_POST, [](AsyncWebServerRequest* request) {
-        if (!checkAuth(request)) return;
+        if (!guardWrite(request)) return;
         if (!request->hasParam("url", true)) {
             request->send(400, "application/json", "{\"error\":\"Missing url param\"}");
             return;
         }
         String url = request->getParam("url", true)->value();
-        // Only allow downloads from GitHub
-        if (!url.startsWith("https://github.com/") && !url.startsWith("https://objects.githubusercontent.com/")) {
-            request->send(400, "application/json", "{\"error\":\"URL must be from github.com\"}");
+        // Only this project's own release downloads. "Anything on github.com"
+        // would include a release of any repository anyone cares to create.
+        if (!url.startsWith(FW_DOWNLOAD_PREFIX) || url.indexOf("..") >= 0 || url.length() > 300) {
+            request->send(400, "application/json", "{\"error\":\"URL must be a release download of this project\"}");
             return;
         }
 
@@ -909,15 +1026,16 @@ void setupWebServer() {
         // Response handler (called after upload completes)
         [](AsyncWebServerRequest* request) {
             // If auth failed, the upload handler below already sent 401 via
-            // checkAuth()/requestAuthentication() — sending a second response
+            // guardWrite() — sending a second response
             // to the same request is unsafe, so just stop here.
             if (!otaUploadAuthorized) return;
             if (Update.hasError()) {
                 request->send(500, "application/json", "{\"ok\":false,\"msg\":\"" + String(Update.errorString()) + "\"}");
             } else {
                 request->send(200, "application/json", "{\"ok\":true,\"msg\":\"Update successful! Rebooting...\"}");
-                delay(500);
-                ESP.restart();
+                // Restart from loop(), after the response has been flushed —
+                // never delay() or restart inside the network task.
+                pendingRebootAt = millis() + REBOOT_DELAY;
             }
         },
         // Upload handler (called for each chunk)
@@ -925,7 +1043,7 @@ void setupWebServer() {
             if (index == 0) {
                 // Checked once per upload, before a single byte is written to
                 // flash — never trust a later chunk just because index==0 passed.
-                otaUploadAuthorized = checkAuth(request);
+                otaUploadAuthorized = guardWrite(request);
                 if (!otaUploadAuthorized) return;
 
                 Serial.printf("[OTA] Upload start: %s\n", filename.c_str());
@@ -964,7 +1082,7 @@ void setupWebServer() {
 
     // Catch-all for captive portal
     server.onNotFound([](AsyncWebServerRequest* request) {
-        request->redirect("/");
+        request->redirect(portalUrl());
     });
 
     server.begin();
@@ -1403,7 +1521,9 @@ void loadSettings() {
     sleepEnabled = prefs.getBool("sleepOn", false);
     sleepStartHour = prefs.getInt("sleepStart", 22);
     sleepEndHour = prefs.getInt("sleepEnd", 6);
-    brightnessSetting = prefs.getInt("brightness", 80);
+    // Clamped on load too: a value saved by firmware without the limit must
+    // not keep drawing more current than the power path is rated for.
+    brightnessSetting = constrain(prefs.getInt("brightness", 80), MIN_BRIGHTNESS, MAX_BRIGHTNESS);
     apiHost = prefs.getString("apiHost", BVG_API_HOST_DEFAULT);
 
     filters.suburban = prefs.getBool("fSuburban", true);
@@ -1468,6 +1588,9 @@ void factoryReset() {
     prefs.begin(PREFS_NAMESPACE, false);
     prefs.clear();
     prefs.end();
+    // The WiFi stack keeps its own copy of the last credentials in NVS; a
+    // device that is given away should not carry the old network's password.
+    WiFi.disconnect(true, true);
     delay(500);
     ESP.restart();
 }
