@@ -168,7 +168,7 @@
                 <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value)" style="flex:1;accent-color:#ffcc00;">
                 <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Wenn Scrollen deaktiviert ist, werden nur die naechsten 3 Abfahrten angezeigt.</p>
+            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Wenn Scrollen deaktiviert ist, werden nur die nächsten 3 Abfahrten angezeigt.</p>
             <div id="display-msg"></div>
         </div>
 
@@ -189,7 +189,7 @@
                     <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Bus
                 </label>
                 <label class="filter-toggle" data-filter="ferry" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Faehre
+                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Fähre
                 </label>
                 <label class="filter-toggle" data-filter="express" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
                     <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> IC/ICE
@@ -198,7 +198,7 @@
                     <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Regional
                 </label>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:8px;">Nicht ausgewaehlte Verkehrsmittel werden auf dem LED-Panel ausgeblendet.</p>
+            <p style="font-size:0.75rem;color:#888;margin-top:8px;">Nicht ausgewählte Verkehrsmittel werden auf dem LED-Panel ausgeblendet.</p>
             <div id="filter-msg"></div>
         </div>
 
@@ -230,8 +230,8 @@
         <div class="card">
             <h2>Sicherheit</h2>
             <p style="font-size:0.8rem;color:#888;margin-bottom:12px;">
-                Ohne Passwortschutz kann jeder im selben Netzwerk diese Seite oeffnen und Einstellungen aendern.
-                Aktivieren, um einen Benutzernamen/Passwort-Schutz (Basic Auth) fuer diese Seite zu verlangen.
+                Ohne Passwortschutz kann jeder im selben Netzwerk diese Seite öffnen und Einstellungen ändern.
+                Aktivieren, um einen Benutzernamen/Passwort-Schutz (Basic Auth) für diese Seite zu verlangen.
             </p>
             <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
                 <input type="checkbox" id="auth-enabled" style="width:18px;height:18px;accent-color:#ffcc00;">
@@ -241,8 +241,8 @@
             <input type="password" id="auth-password" placeholder="Neues Passwort setzen" autocomplete="new-password">
             <button class="btn-secondary btn-small" onclick="saveSecuritySettings()">Speichern</button>
             <p style="font-size:0.7rem;color:#888;margin-top:8px;">
-                Nach dem Aktivieren fragt der Browser bei der naechsten Anfrage nach den Zugangsdaten.
-                Passwort merken — es wird aus Sicherheitsgruenden nie wieder angezeigt.
+                Nach dem Aktivieren fragt der Browser bei der nächsten Anfrage nach den Zugangsdaten.
+                Passwort merken — es wird aus Sicherheitsgründen nie wieder angezeigt.
             </p>
             <div id="auth-msg"></div>
         </div>
@@ -265,7 +265,7 @@
             </div>
             <hr style="border-color:#2a2a4a;margin:14px 0;">
             <button class="btn" onclick="doFactoryReset()" style="width:100%;background:#e74c3c;color:#fff;">Werksreset</button>
-            <p style="font-size:0.7rem;color:#888;margin-top:6px;text-align:center;">Loescht alle Einstellungen. Alternativ: BOOT-Taste 5 Sekunden halten.</p>
+            <p style="font-size:0.7rem;color:#888;margin-top:6px;text-align:center;">Löscht alle Einstellungen. Alternativ: BOOT-Taste 5 Sekunden halten.</p>
             <div id="reset-msg"></div>
         </div>
 
@@ -361,7 +361,7 @@
             }
             document.getElementById('wifi-scanning').classList.add('hidden');
             if (!data || data.status !== 'done') {
-                list.innerHTML = '<li class="wifi-item">Zeitueberschreitung beim Scan</li>';
+                list.innerHTML = '<li class="wifi-item">Zeitüberschreitung beim Scan</li>';
                 return;
             }
             if (!data.networks || !data.networks.length) {
@@ -392,11 +392,11 @@
             if (r.status === 404) throw new Error('Job nicht gefunden');
             const j = await r.json();
             if (j.status === 'done') {
-                if (j.code !== 200) throw new Error('Geraet meldet Fehler ' + j.code);
+                if (j.code !== 200) throw new Error('Gerät meldet Fehler ' + j.code);
                 return j.data;
             }
         }
-        throw new Error('Zeitueberschreitung');
+        throw new Error('Zeitüberschreitung');
     }
 
     function selectWifi(ssid) {
@@ -459,9 +459,9 @@
 
     let searchTimeout;
     function escHtml(s) {
-        const d = document.createElement('div');
-        d.textContent = s;
-        return d.innerHTML;
+        // Safe for element content and for quoted attribute values alike.
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+            ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
     }
     async function searchStation(query) {
         clearTimeout(searchTimeout);
@@ -474,7 +474,7 @@
             document.getElementById('search-loading').classList.remove('hidden');
             try {
                 const start = await fetch('/api/stations/search?q=' + encodeURIComponent(query));
-                if (start.status === 429) throw new Error('Geraet ist beschaeftigt');
+                if (start.status === 429) throw new Error('Gerät ist beschäftigt');
                 if (!start.ok) throw new Error('Suche fehlgeschlagen');
                 const data = await pollJob();
                 document.getElementById('search-loading').classList.add('hidden');
@@ -507,15 +507,16 @@
             });
             const data = await r.json();
             if (data.ok) {
-                msgEl.innerHTML = '<div class="msg msg-success">' + name + ' hinzugefuegt!</div>';
+                msgEl.innerHTML = '<div class="msg msg-success">' + escHtml(name) + ' hinzugefügt.</div>';
                 document.getElementById('search-results').innerHTML = '';
                 document.getElementById('station-search').value = '';
                 loadStatus();
             } else {
-                msgEl.innerHTML = '<div class="msg msg-error">' + data.msg + '</div>';
+                const reasons = {'Max stations reached': 'Es sind bereits 5 Stationen gespeichert.', 'Already added': 'Diese Station ist schon gespeichert.'};
+                msgEl.innerHTML = '<div class="msg msg-error">' + escHtml(reasons[data.msg] || 'Die Station konnte nicht gespeichert werden.') + '</div>';
             }
         } catch(e) {
-            msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
+            msgEl.innerHTML = '<div class="msg msg-error">Verbindung zum Gerät verloren.</div>';
         }
     }
 
@@ -682,12 +683,14 @@
     }
 
     async function doFactoryReset() {
-        if (!confirm('Alle Einstellungen werden geloescht und das Geraet startet im Setup-Modus neu. Fortfahren?')) return;
+        if (!confirm('Alle Einstellungen werden gelöscht und das Gerät startet im Setup-Modus neu. Fortfahren?')) return;
         const msgEl = document.getElementById('reset-msg');
         try {
             const r = await fetch('/api/factory-reset', { method: 'POST' });
             const data = await r.json();
-            msgEl.innerHTML = '<div class="msg msg-success">' + data.msg + '</div>';
+            msgEl.innerHTML = r.ok && data.ok !== false
+                ? '<div class="msg msg-success">Wird zurückgesetzt. Das Gerät startet neu und öffnet das Einrichtungs-WLAN.</div>'
+                : '<div class="msg msg-error">Zurücksetzen fehlgeschlagen.</div>';
             setTimeout(() => { location.reload(); }, 5000);
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
