@@ -113,6 +113,11 @@
                 <input type="text" id="ssid" name="ssid" required placeholder="Netzwerkname">
                 <label for="password">Passwort</label>
                 <input type="password" id="password" name="password" placeholder="WLAN-Passwort">
+                <div id="admin-password-row" class="hidden">
+                    <label for="admin-password">Ger&auml;te-Passwort festlegen <span style="color:#888;font-weight:normal;">(mind. 8 Zeichen)</span></label>
+                    <input type="password" id="admin-password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="Sch&uuml;tzt diese Seite">
+                    <p style="color:#888;font-size:0.8rem;margin-top:4px;">Damit meldest du dich sp&auml;ter an dieser Seite an (Benutzername: admin). Ohne Passwort k&ouml;nnte jeder in deinem WLAN das Ger&auml;t umstellen.</p>
+                </div>
                 <button type="submit">Verbinden & Neustart</button>
             </form>
             <div id="wifi-msg"></div>
@@ -160,7 +165,7 @@
             </select>
             <label for="brightness">Helligkeit</label>
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-                <input type="range" id="brightness" min="5" max="255" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value)" style="flex:1;accent-color:#ffcc00;">
+                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value)" style="flex:1;accent-color:#ffcc00;">
                 <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
             </div>
             <p style="font-size:0.75rem;color:#888;margin-top:4px;">Wenn Scrollen deaktiviert ist, werden nur die naechsten 3 Abfahrten angezeigt.</p>
@@ -302,6 +307,9 @@
         try {
             const r = await fetch('/api/status');
             statusData = await r.json();
+            const adminRow = document.getElementById('admin-password-row');
+            adminRow.classList.toggle('hidden', !statusData.needs_admin_password);
+            document.getElementById('admin-password').required = !!statusData.needs_admin_password;
             const dot = document.getElementById('status-dot');
             const text = document.getElementById('status-text');
             if (statusData.wifi_connected) {
@@ -396,15 +404,25 @@
         e.preventDefault();
         const ssid = document.getElementById('ssid').value;
         const password = document.getElementById('password').value;
+        const adminPassword = document.getElementById('admin-password').value;
         const msgEl = document.getElementById('wifi-msg');
         try {
             const r = await fetch('/api/wifi', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'ssid=' + encodeURIComponent(ssid) + '&password=' + encodeURIComponent(password)
+                body: 'ssid=' + encodeURIComponent(ssid) + '&password=' + encodeURIComponent(password) +
+                    (adminPassword ? '&admin_password=' + encodeURIComponent(adminPassword) : '')
             });
             const data = await r.json();
-            msgEl.innerHTML = '<div class="msg msg-success">' + data.msg + '</div>';
+            if (!r.ok) {
+                const text = data.code === 'need_admin_password'
+                    ? 'Bitte ein Ger\u00e4te-Passwort mit 8 bis 64 Zeichen festlegen.'
+                    : 'Speichern fehlgeschlagen. Bitte Eingaben pr\u00fcfen.';
+                msgEl.innerHTML = '<div class="msg msg-error">' + text + '</div>';
+                return;
+            }
+            document.getElementById('admin-password').value = '';
+            msgEl.innerHTML = '<div class="msg msg-success">Gespeichert. Das Ger\u00e4t startet neu und verbindet sich mit dem WLAN.</div>';
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler beim Speichern</div>';
         }
@@ -550,6 +568,7 @@
                 document.getElementById('scroll-speed').value = data.scroll_speed;
             }
             // Brightness
+            if (data.brightness_max) document.getElementById('brightness').max = data.brightness_max;
             if (data.brightness) {
                 document.getElementById('brightness').value = data.brightness;
                 document.getElementById('brightness-val').textContent = data.brightness;
