@@ -22,6 +22,7 @@
 #include <ESPmDNS.h>
 
 #include "config.h"
+#include "core_time.h"
 #include "font.h"
 #include "web_portal.h"
 
@@ -1199,39 +1200,12 @@ void parseDeparturesAppend(Stream& stream) {
         const char* whenStr = d["when"] | (const char*)nullptr;
         if (!whenStr) whenStr = d["plannedWhen"] | (const char*)nullptr;
 
+        // The offset in the string is authoritative; see core::parseIso8601
+        // for why this does not go through mktime().
         out.minutesUntil = -1;
-        if (whenStr) {
-            // Parse ISO 8601: "2026-05-06T13:09:00+02:00"
-            struct tm tmv = {};
-            int tzHour = 0, tzMin = 0;
-            char tzSign = '+';
-            int parsed = sscanf(whenStr, "%d-%d-%dT%d:%d:%d%c%d:%d",
-                   &tmv.tm_year, &tmv.tm_mon, &tmv.tm_mday,
-                   &tmv.tm_hour, &tmv.tm_min, &tmv.tm_sec,
-                   &tzSign, &tzHour, &tzMin);
-
-            if (parsed >= 6) {
-                tmv.tm_year -= 1900;
-                tmv.tm_mon -= 1;
-                tmv.tm_isdst = 0;
-
-                // mktime() reads tmv as local time, but the string carries its
-                // own offset. Undo the local offset, then apply the string's.
-                time_t depEpoch = mktime(&tmv);
-                struct tm check;
-                localtime_r(&depEpoch, &check);
-                depEpoch += check.tm_gmtoff; // Now it's as if tmv was UTC
-
-                int tzOffsetSec = (tzHour * 3600 + tzMin * 60);
-                if (tzSign == '+') depEpoch -= tzOffsetSec;
-                else if (tzSign == '-') depEpoch += tzOffsetSec;
-
-                time_t nowUtc;
-                time(&nowUtc);
-
-                out.minutesUntil = (int)((depEpoch - nowUtc) / 60);
-                if (out.minutesUntil < 0) out.minutesUntil = 0;
-            }
+        int64_t depEpoch = 0;
+        if (whenStr && core::parseIso8601(whenStr, &depEpoch)) {
+            out.minutesUntil = core::minutesUntil(depEpoch, (int64_t)time(nullptr));
         }
 
         departureCount++;
