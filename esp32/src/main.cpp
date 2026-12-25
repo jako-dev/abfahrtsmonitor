@@ -1763,14 +1763,30 @@ void loadSettings() {
     prefs.begin(PREFS_NAMESPACE, true);
     wifiSSID = prefs.getString("ssid", "");
     wifiPassword = prefs.getString("pass", "");
-    stationCount = prefs.getInt("stCount", 0);
-    
-    depCountSetting = prefs.getInt("depCount", 6);
+    // Settings written before the version existed count as version 1.
+    // Rules for changing the stored format:
+    //  - adding a key needs no migration, its default applies;
+    //  - changing the meaning of a key needs a new version and a step here
+    //    that rewrites the old value;
+    //  - a newer version than this firmware knows (after going back to an
+    //    older firmware) is read as far as the keys are known.
+    int storedVersion = prefs.getInt("cfgVer", 1);
+    if (storedVersion > SETTINGS_SCHEMA_VERSION) {
+        Serial.printf("[Settings] Stored version %d is newer than %d, reading known keys only\n",
+                      storedVersion, SETTINGS_SCHEMA_VERSION);
+    }
+
+    // Every value is brought into its valid range on load: flash contents
+    // may come from another firmware version or be damaged, and must never
+    // be able to index past an array or stall the display.
+    stationCount = constrain(prefs.getInt("stCount", 0), 0, MAX_STATIONS);
+
+    depCountSetting = constrain(prefs.getInt("depCount", 6), 1, 15);
     scrollEnabled = prefs.getBool("scrollOn", false);
-    scrollSpeedSetting = prefs.getInt("scrollSpd", 3000);
+    scrollSpeedSetting = constrain(prefs.getInt("scrollSpd", 3000), 1000, 10000);
     sleepEnabled = prefs.getBool("sleepOn", false);
-    sleepStartHour = prefs.getInt("sleepStart", 22);
-    sleepEndHour = prefs.getInt("sleepEnd", 6);
+    sleepStartHour = constrain(prefs.getInt("sleepStart", 22), 0, 23);
+    sleepEndHour = constrain(prefs.getInt("sleepEnd", 6), 0, 23);
     // Clamped on load too: a value saved by firmware without the limit must
     // not keep drawing more current than the power path is rated for.
     brightnessSetting = constrain(prefs.getInt("brightness", 80), MIN_BRIGHTNESS, MAX_BRIGHTNESS);
@@ -1786,12 +1802,21 @@ void loadSettings() {
 
     authEnabled = prefs.getBool("authOn", false);
     authPassword = prefs.getString("authPass", "");
+    // "Protected, but with an empty password" would lock nobody out and
+    // everybody in at the same time; treat it as not protected.
+    if (authPassword.length() == 0) authEnabled = false;
 
-    for (int i = 0; i < stationCount && i < MAX_STATIONS; i++) {
-        stations[i].id = prefs.getString(("st_id_" + String(i)).c_str(), "");
-        stations[i].name = prefs.getString(("st_nm_" + String(i)).c_str(), "");
-        stations[i].walkTime = prefs.getInt(("st_wt_" + String(i)).c_str(), 0);
+    int loaded = 0;
+    for (int i = 0; i < stationCount; i++) {
+        String id = prefs.getString(("st_id_" + String(i)).c_str(), "");
+        if (id.length() == 0) continue;  // skip a damaged entry, keep the rest
+        stations[loaded].id = id;
+        stations[loaded].name = prefs.getString(("st_nm_" + String(i)).c_str(), "");
+        stations[loaded].walkTime =
+            constrain(prefs.getInt(("st_wt_" + String(i)).c_str(), 0), 0, MAX_WALK_TIME);
+        loaded++;
     }
+    stationCount = loaded;
     prefs.end();
     
     Serial.println("Loaded " + String(stationCount) + " stations, SSID: " + wifiSSID);
@@ -1799,6 +1824,7 @@ void loadSettings() {
 
 void saveSettings() {
     prefs.begin(PREFS_NAMESPACE, false);
+    prefs.putInt("cfgVer", SETTINGS_SCHEMA_VERSION);
     prefs.putString("ssid", wifiSSID);
     prefs.putString("pass", wifiPassword);
     prefs.putInt("stCount", stationCount);
@@ -1826,6 +1852,13 @@ void saveSettings() {
         prefs.putString(("st_id_" + String(i)).c_str(), stations[i].id);
         prefs.putString(("st_nm_" + String(i)).c_str(), stations[i].name);
         prefs.putInt(("st_wt_" + String(i)).c_str(), stations[i].walkTime);
+    }
+    // Drop the entries of stations that were removed, so their data does not
+    // stay in flash and cannot come back through a damaged counter.
+    for (int i = stationCount; i < MAX_STATIONS; i++) {
+        prefs.remove(("st_id_" + String(i)).c_str());
+        prefs.remove(("st_nm_" + String(i)).c_str());
+        prefs.remove(("st_wt_" + String(i)).c_str());
     }
     prefs.end();
 }
