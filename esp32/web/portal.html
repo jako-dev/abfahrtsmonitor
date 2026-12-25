@@ -289,6 +289,10 @@
             <hr style="border-color:#2a2a4a;margin:16px 0;">
             <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Oder manuell eine .bin-Datei hochladen:</p>
             <input type="file" id="fw-file" accept=".bin" style="font-size:0.8rem;color:#888;margin-bottom:8px;">
+            <div id="fw-sig-row" class="hidden">
+                <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Dieses Ger&auml;t nimmt nur signierte Firmware an. Zugeh&ouml;rige .sig-Datei:</p>
+                <input type="file" id="fw-sig" accept=".sig" style="font-size:0.8rem;color:#888;margin-bottom:8px;">
+            </div>
             <button class="btn" onclick="uploadFirmware()" style="width:100%;">Manuell flashen</button>
             <div id="fw-upload-progress" class="hidden" style="margin-top:10px;">
                 <div style="background:#2a2a4a;border-radius:6px;overflow:hidden;height:8px;">
@@ -709,67 +713,129 @@
         }
     }
 
+    // Reasons the device reports for a failed check, update or upload
+    const FW_ERRORS = {
+        no_wifi: 'Das Ger\u00e4t ist nicht mit dem WLAN verbunden.',
+        busy: 'Das Ger\u00e4t ist gerade besch\u00e4ftigt. Bitte gleich noch einmal versuchen.',
+        no_release: 'F\u00fcr dieses Ger\u00e4t ist noch kein Update ver\u00f6ffentlicht.',
+        connection_failed: 'Der Update-Server ist nicht erreichbar oder sein Zertifikat konnte nicht gepr\u00fcft werden.',
+        server_error: 'Der Update-Server hat mit einem Fehler geantwortet.',
+        bad_manifest: 'Die Update-Beschreibung ist unvollst\u00e4ndig oder besch\u00e4digt.',
+        signature_missing: 'Die Signatur fehlt. Dieses Ger\u00e4t nimmt nur signierte Firmware an.',
+        bad_signature: 'Die Signatur passt nicht. Die Firmware wurde nicht installiert.',
+        up_to_date: 'Die Firmware ist bereits aktuell.',
+        size_mismatch: 'Die Datei hat nicht die angek\u00fcndigte Gr\u00f6\u00dfe.',
+        checksum_mismatch: 'Die Pr\u00fcfsumme stimmt nicht. Die Firmware wurde nicht installiert.',
+        download_interrupted: 'Der Download wurde unterbrochen. Die bisherige Firmware l\u00e4uft weiter.',
+        not_firmware: 'Die Datei ist keine Firmware f\u00fcr dieses Ger\u00e4t.',
+        flash_failed: 'Die Firmware konnte nicht gespeichert werden.',
+        no_file: 'Es wurde keine Datei \u00fcbertragen.'
+    };
+    function fwErrorText(code) {
+        return FW_ERRORS[code] || 'Unbekannter Fehler.';
+    }
+    function fwMessage(el, kind, text) {
+        el.innerHTML = '';
+        const div = document.createElement('div');
+        div.className = 'msg' + (kind ? ' msg-' + kind : '');
+        div.textContent = text;
+        el.appendChild(div);
+    }
+
+    async function loadFirmwareStatus() {
+        try {
+            const r = await fetch('/api/firmware/status');
+            const data = await r.json();
+            document.getElementById('fw-sig-row').classList.toggle('hidden', !data.signature_required);
+        } catch(e) {}
+    }
+    loadFirmwareStatus();
+
     async function checkFirmwareUpdate() {
         const statusEl = document.getElementById('fw-status');
         const infoEl = document.getElementById('fw-update-info');
         infoEl.classList.add('hidden');
-        statusEl.innerHTML = '<div class="msg" style="color:#888;">Suche nach Updates...</div>';
+        fwMessage(statusEl, '', 'Suche nach Updates...');
         try {
             const start = await fetch('/api/firmware/check');
             if (!start.ok) {
-                const err = await start.json().catch(() => ({}));
-                statusEl.innerHTML = '<div class="msg msg-error">' + escHtml(err.error || 'Fehler') + '</div>';
+                fwMessage(statusEl, 'error', start.status === 503 ? fwErrorText('no_wifi') : fwErrorText('busy'));
                 return;
             }
             const data = await pollJob();
             if (!data) {
-                statusEl.innerHTML = '<div class="msg msg-error">Keine Antwort von GitHub</div>';
+                fwMessage(statusEl, 'error', fwErrorText('connection_failed'));
                 return;
             }
-            if (data.update_available && data.download_url) {
-                statusEl.innerHTML = '<div class="msg msg-success">Neues Update verfuegbar!</div>';
-                document.getElementById('fw-latest').textContent = data.latest_version;
+            if (data.error) {
+                fwMessage(statusEl, data.error === 'no_release' ? '' : 'error', fwErrorText(data.error));
+            } else if (data.update_available) {
+                fwMessage(statusEl, 'success', 'Neues Update verf\u00fcgbar.');
+                document.getElementById('fw-latest').textContent = 'v' + data.latest_version;
                 document.getElementById('fw-notes').textContent = data.release_notes || 'Keine Release-Notizen.';
-                document.getElementById('fw-install-btn').dataset.url = data.download_url;
                 infoEl.classList.remove('hidden');
-            } else if (data.update_available && !data.download_url) {
-                statusEl.innerHTML = '<div class="msg msg-error">Update gefunden (' + escHtml(data.latest_version) + ') aber keine .bin Datei im Release.</div>';
             } else {
-                statusEl.innerHTML = '<div class="msg msg-success">Firmware ist aktuell (' + escHtml(data.current_version) + ')</div>';
+                fwMessage(statusEl, 'success', 'Firmware ist aktuell (v' + data.current_version + ').');
             }
         } catch(e) {
-            statusEl.innerHTML = '<div class="msg msg-error">Verbindungsfehler</div>';
+            fwMessage(statusEl, 'error', 'Verbindung zum Ger\u00e4t verloren.');
         }
     }
 
     async function installFirmwareUpdate() {
         const btn = document.getElementById('fw-install-btn');
-        const url = btn.dataset.url;
-        if (!url) return;
+        const statusEl = document.getElementById('fw-status');
+        const reset = () => { btn.disabled = false; btn.textContent = 'Update installieren'; };
         btn.disabled = true;
         btn.textContent = 'Update wird installiert...';
-        const statusEl = document.getElementById('fw-status');
         try {
-            const r = await fetch('/api/firmware/update', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'url=' + encodeURIComponent(url)
-            });
+            const r = await fetch('/api/firmware/update', { method: 'POST' });
             const data = await r.json();
-            if (data.ok) {
-                statusEl.innerHTML = '<div class="msg msg-success">Update gestartet! Das Geraet startet in wenigen Sekunden neu...</div>';
-                btn.textContent = 'Neustart...';
-                setTimeout(() => { location.reload(); }, 15000);
-            } else {
-                statusEl.innerHTML = '<div class="msg msg-error">' + (data.msg || data.error) + '</div>';
-                btn.disabled = false;
-                btn.textContent = 'Update installieren';
+            if (!data.ok) {
+                fwMessage(statusEl, 'error', fwErrorText(data.error));
+                reset();
+                return;
             }
         } catch(e) {
-            statusEl.innerHTML = '<div class="msg msg-error">Fehler beim Starten des Updates</div>';
-            btn.disabled = false;
-            btn.textContent = 'Update installieren';
+            fwMessage(statusEl, 'error', 'Verbindung zum Ger\u00e4t verloren.');
+            reset();
+            return;
         }
+        // Follow the device's progress until it has installed or given up.
+        let misses = 0;
+        const timer = setInterval(async () => {
+            let st;
+            try {
+                st = await (await fetch('/api/firmware/status')).json();
+                misses = 0;
+            } catch(e) {
+                // The device restarts at the end; a few missed answers are expected.
+                if (++misses > 20) {
+                    clearInterval(timer);
+                    fwMessage(statusEl, 'error', 'Das Ger\u00e4t antwortet nicht mehr. Bitte Seite neu laden.');
+                    reset();
+                }
+                return;
+            }
+            if (st.state === 'checking') {
+                fwMessage(statusEl, '', 'Update wird gepr\u00fcft...');
+            } else if (st.state === 'downloading' || st.state === 'verifying') {
+                fwMessage(statusEl, '', 'Update wird geladen: ' + st.progress + ' %');
+            } else if (st.state === 'installed') {
+                clearInterval(timer);
+                fwMessage(statusEl, 'success', 'Update installiert. Das Ger\u00e4t startet neu, die Seite l\u00e4dt gleich neu.');
+                btn.textContent = 'Neustart...';
+                setTimeout(() => { location.reload(); }, 20000);
+            } else if (st.state === 'failed') {
+                clearInterval(timer);
+                fwMessage(statusEl, 'error', fwErrorText(st.error));
+                reset();
+            } else if (st.state === 'idle') {
+                // Restarted already: the new firmware is running.
+                clearInterval(timer);
+                location.reload();
+            }
+        }, 1500);
     }
 
     async function uploadFirmware() {
@@ -780,13 +846,13 @@
         const progressText = document.getElementById('fw-progress-text');
 
         if (!fileInput.files.length) {
-            msgEl.innerHTML = '<div class="msg msg-error">Bitte eine .bin Datei auswaehlen</div>';
+            fwMessage(msgEl, 'error', 'Bitte eine .bin-Datei ausw\u00e4hlen.');
             return;
         }
 
         const file = fileInput.files[0];
         if (!file.name.endsWith('.bin')) {
-            msgEl.innerHTML = '<div class="msg msg-error">Nur .bin Dateien erlaubt</div>';
+            fwMessage(msgEl, 'error', 'Nur .bin-Dateien sind erlaubt.');
             return;
         }
 
@@ -810,12 +876,12 @@
             try {
                 const data = JSON.parse(xhr.responseText);
                 if (data.ok) {
-                    msgEl.innerHTML = '<div class="msg msg-success">' + data.msg + '</div>';
+                    fwMessage(msgEl, 'success', 'Firmware installiert. Das Ger\u00e4t startet neu.');
                     progressBar.style.width = '100%';
                     progressText.textContent = '100%';
                     setTimeout(() => { location.reload(); }, 10000);
                 } else {
-                    msgEl.innerHTML = '<div class="msg msg-error">' + (data.msg || 'Upload fehlgeschlagen') + '</div>';
+                    fwMessage(msgEl, 'error', fwErrorText(data.error));
                 }
             } catch(e) {
                 msgEl.innerHTML = '<div class="msg msg-error">Unerwarteter Fehler</div>';
@@ -827,6 +893,9 @@
         };
 
         const formData = new FormData();
+        // The signature has to arrive before the firmware it belongs to.
+        const sigInput = document.getElementById('fw-sig');
+        if (sigInput.files.length) formData.append('signature', sigInput.files[0], 'firmware.sig');
         formData.append('firmware', file);
         xhr.send(formData);
     }

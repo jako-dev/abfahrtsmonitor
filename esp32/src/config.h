@@ -70,9 +70,17 @@
 #endif
 #define GITHUB_OWNER "jako-dev"
 #define GITHUB_REPO "abfahrtsmonitor"
-// GitHub API endpoint for latest release
-#define GITHUB_RELEASE_URL "https://api.github.com/repos/" GITHUB_OWNER "/" GITHUB_REPO "/releases/latest"
 // The only place a firmware image may be downloaded from
 #define FW_DOWNLOAD_PREFIX "https://github.com/" GITHUB_OWNER "/" GITHUB_REPO "/releases/download/"
-// Expected firmware asset filename in the release
+// Files of the newest release are reachable under a fixed address
+#define FW_LATEST_URL "https://github.com/" GITHUB_OWNER "/" GITHUB_REPO "/releases/latest/download/"
+// Release assets: the firmware image and the manifest that describes it
+// (version, size, checksum). Both are produced by the release workflow.
 #define FW_ASSET_NAME "abfahrtsmonitor.bin"
+#define FW_MANIFEST_NAME "abfahrtsmonitor.json"
+#define FW_MAX_MANIFEST_SIZE 2048
+#define FW_MAX_SIGNATURE_SIZE 80     // DER-encoded ECDSA P-256 is at most 72 bytes
+#define FW_MAX_IMAGE_SIZE 0x1E0000   // size of one app partition (default partition table)
+#define FW_MAX_REDIRECTS 4
+// Sent with every update request so the server operator can tell who is asking
+#define FW_USER_AGENT "Abfahrtsmonitor/" FW_VERSION " (+https://github.com/" GITHUB_OWNER "/" GITHUB_REPO ")"
