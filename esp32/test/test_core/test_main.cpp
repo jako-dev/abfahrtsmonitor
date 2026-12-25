@@ -1,0 +1,103 @@
+// Host-side unit tests for the pure helpers in lib/core.
+// Run with:  pio test -e native
+#include <unity.h>
+
+#include "core_time.h"
+#include "core_version.h"
+
+void setUp() {}
+void tearDown() {}
+
+static int64_t parsed(const char* text) {
+    int64_t out = -1;
+    TEST_ASSERT_TRUE_MESSAGE(core::parseIso8601(text, &out), text);
+    return out;
+}
+
+static void test_epoch_reference_points() {
+    TEST_ASSERT_EQUAL_INT64(0, parsed("1970-01-01T00:00:00Z"));
+    TEST_ASSERT_EQUAL_INT64(951782400, parsed("2000-02-29T00:00:00Z"));   // leap day
+    TEST_ASSERT_EQUAL_INT64(1798243200, parsed("2026-12-26T00:00:00Z"));
+}
+
+// The bug this replaced: a summer (+02:00) departure came out an hour late.
+static void test_offset_is_applied_in_summer_and_winter() {
+    TEST_ASSERT_EQUAL_INT64(parsed("2026-07-06T11:09:00Z"), parsed("2026-07-06T13:09:00+02:00"));
+    TEST_ASSERT_EQUAL_INT64(parsed("2026-01-06T12:09:00Z"), parsed("2026-01-06T13:09:00+01:00"));
+    TEST_ASSERT_EQUAL_INT64(parsed("2026-07-06T18:09:00Z"), parsed("2026-07-06T13:09:00-05:00"));
+}
+
+static void test_offset_crossing_midnight_and_year() {
+    TEST_ASSERT_EQUAL_INT64(parsed("2026-12-31T23:30:00Z"), parsed("2027-01-01T00:30:00+01:00"));
+    TEST_ASSERT_EQUAL_INT64(parsed("2026-03-01T00:30:00Z"), parsed("2026-02-28T23:30:00-01:00"));
+}
+
+static void test_accepted_variants() {
+    const int64_t want = parsed("2026-05-06T11:09:00Z");
+    TEST_ASSERT_EQUAL_INT64(want, parsed("2026-05-06T11:09:00"));          // no offset = UTC
+    TEST_ASSERT_EQUAL_INT64(want, parsed("2026-05-06T11:09:00.123Z"));
+    TEST_ASSERT_EQUAL_INT64(want, parsed("2026-05-06T13:09:00.5+0200"));
+    TEST_ASSERT_EQUAL_INT64(want, parsed("2026-05-06T13:09:00+02"));
+}
+
+static void test_rejects_malformed() {
+    int64_t out = 42;
+    const char* bad[] = {
+        "", "garbage", "2026-05-06", "2026-05-06T13:09", "2026-13-06T13:09:00Z",
+        "2026-05-06T25:09:00Z", "2026-05-06T13:09:00+2", "2026-05-06T13:09:00Zjunk",
+        "2026-05-06T13:09:00.+02:00", "26-05-06T13:09:00Z"
+    };
+    for (const char* text : bad) {
+        TEST_ASSERT_FALSE_MESSAGE(core::parseIso8601(text, &out), text);
+    }
+    TEST_ASSERT_FALSE(core::parseIso8601(nullptr, &out));
+    TEST_ASSERT_EQUAL_INT64(42, out);  // untouched on failure
+}
+
+static void test_minutes_until() {
+    TEST_ASSERT_EQUAL_INT(0, core::minutesUntil(100, 100));
+    TEST_ASSERT_EQUAL_INT(0, core::minutesUntil(100, 500));     // already gone
+    TEST_ASSERT_EQUAL_INT(0, core::minutesUntil(159, 100));     // 59 s rounds down
+    TEST_ASSERT_EQUAL_INT(1, core::minutesUntil(160, 100));
+    TEST_ASSERT_EQUAL_INT(90, core::minutesUntil(5400, 0));
+}
+
+static void test_plausible_epoch() {
+    TEST_ASSERT_FALSE(core::isPlausibleEpoch(0));
+    TEST_ASSERT_FALSE(core::isPlausibleEpoch(3600 * 24 * 30));  // a month after boot at 1970
+    TEST_ASSERT_TRUE(core::isPlausibleEpoch(1798243200));
+}
+
+static void test_version_ordering() {
+    TEST_ASSERT_TRUE(core::compareVersions("1.2.3", "1.2.3") == 0);
+    TEST_ASSERT_TRUE(core::compareVersions("v1.2.3", "1.2.3") == 0);
+    TEST_ASSERT_TRUE(core::compareVersions("1.10.0", "1.9.9") > 0);   // numeric, not lexical
+    TEST_ASSERT_TRUE(core::compareVersions("0.9.0", "1.0.0") < 0);
+    TEST_ASSERT_TRUE(core::compareVersions("1.2", "1.2.0") == 0);
+    TEST_ASSERT_TRUE(core::compareVersions("1.2.0-rc1", "1.2.0") < 0);
+}
+
+static void test_only_strictly_newer_is_an_update() {
+    TEST_ASSERT_TRUE(core::isNewerVersion("v1.1.0", "1.0.0"));
+    TEST_ASSERT_FALSE(core::isNewerVersion("v1.0.0", "1.0.0"));   // same
+    TEST_ASSERT_FALSE(core::isNewerVersion("v0.1.0", "1.0.0"));   // a downgrade is not an update
+    TEST_ASSERT_FALSE(core::isNewerVersion("latest", "1.0.0"));   // not a version
+    TEST_ASSERT_FALSE(core::isNewerVersion("", "1.0.0"));
+    TEST_ASSERT_FALSE(core::isNewerVersion("1.2.0", "dev"));
+    TEST_ASSERT_FALSE(core::isNewerVersion("1.2.3.4", "1.0.0"));
+    TEST_ASSERT_FALSE(core::isNewerVersion("1..2", "1.0.0"));
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_epoch_reference_points);
+    RUN_TEST(test_offset_is_applied_in_summer_and_winter);
+    RUN_TEST(test_offset_crossing_midnight_and_year);
+    RUN_TEST(test_accepted_variants);
+    RUN_TEST(test_rejects_malformed);
+    RUN_TEST(test_minutes_until);
+    RUN_TEST(test_plausible_epoch);
+    RUN_TEST(test_version_ordering);
+    RUN_TEST(test_only_strictly_newer_is_an_update);
+    return UNITY_END();
+}
