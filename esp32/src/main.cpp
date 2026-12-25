@@ -442,8 +442,8 @@ void setupWebServer() {
     // Serve the configuration page
     server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!checkAuth(request)) return;
-        // Served straight from flash — no ~20KB heap copy per request
-        request->send_P(200, "text/html", PORTAL_HTML);
+        // Served straight from flash — no heap copy per request
+        request->send(200, "text/html", PORTAL_HTML_START, portalHtmlLength());
     });
 
     // Captive portal detection endpoints
