@@ -11,6 +11,11 @@
     // existing browser keeps its stations, walking times and favourites
     // instead of coming back as a blank install.
     const LEGACY_STORAGE_KEY = 'bvg-display-state';
+    // Version of the saved-state layout. Raise it when a change needs existing
+    // saves to be converted, and add the conversion to migrateSavedState().
+    //   1  everything before the field existed
+    //   2  stations may carry `altIds` (their ID on the other kind of source)
+    const STATE_SCHEMA_VERSION = 2;
     const LOOKAHEAD_MINUTES = 30;   // How far ahead to ask the API for departures
     const MAX_API_RESULTS = 40;     // Upper bound when over-fetching for walk time
     const LED_MAX_MERGED = 30;      // Cap on merged departures in LED view
@@ -232,6 +237,8 @@
         // pointed at a source that has never heard of those IDs. Re-point them
         // before the first fetch rather than after it, so the board's first
         // paint is departures and not an error that fixes itself a second later.
+        // If the source cannot be asked right now, the stations stay exactly
+        // as they are and the board reports the failed fetch itself.
         if (state.stations.some(station => station.id && !TransitApi.isNativeStationId(station.id))) {
             await remapStationsForProvider();
         }
@@ -335,7 +342,8 @@
         try {
             const saved = readSavedState();
             if (!saved) return;
-            const parsed = JSON.parse(saved);
+            const parsed = migrateSavedState(JSON.parse(saved));
+            if (!parsed) return;
             // Fall back to the current values rather than hard-coded ones:
             // config.json defaults are already in `state` at this point and
             // must survive keys an older saved state doesn't have.
@@ -374,10 +382,58 @@
         }
     }
 
+    /**
+     * Bring a saved state of any age into the current layout.
+     *
+     * Runs before anything is read out of it, so the rest of loadState() only
+     * ever sees the current shape. Also the one place that distrusts the
+     * content: localStorage is user-editable and outlives many app versions.
+     *
+     * A save written by a *newer* version (the app was rolled back) is read
+     * as far as this version understands it rather than discarded — losing
+     * someone's stations over a rollback would be the worse failure.
+     *
+     * @returns {Object|null} null when the content is not a state object at all
+     */
+    function migrateSavedState(parsed) {
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const version = Number.isInteger(parsed.schemaVersion) ? parsed.schemaVersion : 1;
+        if (version > STATE_SCHEMA_VERSION) {
+            console.info(`Saved settings are from a newer version (${version}); reading what this one understands.`);
+        }
+
+        // v1 -> v2 needs no conversion: `altIds` is optional and filled in
+        // the first time a station is carried over to another source.
+
+        if (Array.isArray(parsed.stations)) {
+            parsed.stations = parsed.stations
+                .filter(s => s && typeof s === 'object' && s.id !== null && s.id !== undefined && s.id !== '')
+                .map(s => ({
+                    ...s,
+                    id: String(s.id),
+                    name: typeof s.name === 'string' && s.name ? s.name : String(s.id),
+                    walkTime: clamp(parseInt(s.walkTime, 10) || 0, 0, 30)
+                }));
+        }
+        if (parsed.departureCount !== undefined) {
+            const count = parseInt(parsed.departureCount, 10);
+            parsed.departureCount = Number.isFinite(count) ? clamp(count, 1, 15) : undefined;
+        }
+        if (parsed.ledScrollSpeed !== undefined) {
+            const speed = parseInt(parsed.ledScrollSpeed, 10);
+            parsed.ledScrollSpeed = Number.isFinite(speed) ? clamp(speed, 1500, 8000) : undefined;
+        }
+        for (const key of ['filters', 'mapFilters']) {
+            if (parsed[key] && typeof parsed[key] !== 'object') delete parsed[key];
+        }
+        return parsed;
+    }
+
     function saveState() {
         if (persistDisabled) return;
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                schemaVersion: STATE_SCHEMA_VERSION,
                 stations: state.stations,
                 activeStationId: state.activeStationId,
                 departureCount: state.departureCount,
@@ -502,15 +558,7 @@
         dom.themeModern.addEventListener('click', () => applyTheme('modern'));
 
         // API provider
-        dom.apiProviderSelect.addEventListener('change', (e) => {
-            state.apiProvider = e.target.value;
-            TransitApi.setProvider(state.apiProvider);
-            state.apiProvider = TransitApi.getProvider();
-            saveState();
-            updateDataSourceLabel();
-            applyProviderCapabilities();
-            switchProviderData();
-        });
+        dom.apiProviderSelect.addEventListener('change', (e) => changeProvider(e.target.value));
 
         // Departure count
         dom.departureCountSelect.addEventListener('change', (e) => {
@@ -808,15 +856,8 @@
         dom.boardMessage.addEventListener('click', (e) => {
             const btn = e.target.closest('#switch-provider[data-host]');
             if (!btn) return;
-            state.apiProvider = btn.dataset.host;
-            TransitApi.setProvider(state.apiProvider);
-            state.apiProvider = TransitApi.getProvider();
-            dom.apiProviderSelect.value = state.apiProvider;
-            saveState();
-            updateDataSourceLabel();
-            applyProviderCapabilities();
             clearBoardMessage();
-            switchProviderData();
+            changeProvider(btn.dataset.host);
         });
 
         // Kiosk mode
@@ -967,50 +1008,84 @@
      * @returns {Promise<boolean>} whether anything moved
      */
     async function remapStationsForProvider() {
-        const stale = state.stations.filter(station =>
-            station.id && station.name && station.name !== station.id
-            && !TransitApi.isNativeStationId(station.id));
-        if (stale.length === 0) return false;
+        const dialect = TransitApi.getCapabilities().dialect;
+        const pending = state.stations.filter(station =>
+            station.id && !TransitApi.isNativeStationId(station.id));
+        if (pending.length === 0) return { ok: true, moved: false };
 
         const label = TransitApi.getCapabilities().label;
         showBoardMessage(`Stationen werden auf ${escapeHtml(label)} übertragen…`);
 
-        const remap = new Map();
-        for (const station of stale) {
+        // Work everything out first and touch nothing until it is all known.
+        // The previous version rewrote and dropped stations as it went, so a
+        // source that was merely unreachable at that moment emptied the saved
+        // list for good.
+        const plan = new Map();     // station -> { id, lat, lng, name }
+        const notFound = [];
+        for (const station of pending) {
+            // A station that has been on this kind of source before still
+            // knows the ID it had there — no lookup, and no chance of the
+            // lookup picking a different stop this time.
+            const known = station.altIds && station.altIds[dialect];
+            if (known) {
+                plan.set(station, { id: known });
+                continue;
+            }
+
+            let name = station.name && station.name !== station.id ? station.name : '';
+            let lat = station.lat, lng = station.lng;
             try {
-                const hits = await TransitApi.searchStations(station.name);
-                const hit = hits.find(h => h && h.id);
-                if (!hit) continue;
-                remap.set(station.id, hit.id);
-                station.id = hit.id;
-                const loc = hit.location;
-                if (loc && isFinite(loc.latitude) && isFinite(loc.longitude)) {
-                    station.lat = loc.latitude;
-                    station.lng = loc.longitude;
+                // Config and URLs can name a station by bare ID. That ID only
+                // means something to the source it came from, so that source
+                // is asked what it is called.
+                if (!name) {
+                    const origin = await TransitApi.describeForeignStation(station.id);
+                    if (origin) {
+                        name = origin.name;
+                        if (!isFinite(lat) || !isFinite(lng)) { lat = origin.latitude; lng = origin.longitude; }
+                    }
                 }
+                if (!name) { notFound.push(station); continue; }
+
+                const hits = (await TransitApi.searchStations(name)).filter(h => h && h.id);
+                const hit = closestStation(hits, lat, lng);
+                if (!hit) { notFound.push(station); continue; }
+                const loc = hit.location || {};
+                plan.set(station, { id: hit.id, lat: loc.latitude, lng: loc.longitude, name });
             } catch (e) {
+                // Not "this station does not exist there" but "could not ask".
+                // Nothing has been changed yet, and nothing will be.
                 console.warn(`Could not re-resolve "${station.name}":`, e.message);
+                clearBoardMessage();
+                return { ok: false, moved: false, error: e };
             }
         }
 
-        // Anything that failed to find a counterpart would otherwise sit in the
-        // list looking fine and loading nothing.
-        const dropped = state.stations.filter(station =>
-            station.id && !TransitApi.isNativeStationId(station.id));
-        state.stations = state.stations.filter(station => !dropped.includes(station));
+        const remap = new Map();
+        for (const [station, target] of plan) {
+            const oldId = station.id;
+            remap.set(oldId, target.id);
+            // Remember the ID under the source kind it belongs to, so switching
+            // back restores exactly the stop that was saved.
+            station.altIds = { ...(station.altIds || {}), [dialectOfId(oldId)]: oldId };
+            station.id = target.id;
+            if (target.name && (!station.name || station.name === oldId)) station.name = target.name;
+            if (isFinite(target.lat) && isFinite(target.lng)) {
+                station.lat = target.lat;
+                station.lng = target.lng;
+            }
+        }
 
-        // Every other reference is by ID, so they all have to follow.
+        // Every other reference is by ID, so they all have to follow. One that
+        // has no counterpart is left alone rather than cleared: it is useless
+        // on this source, but it is the user's, and it works again the moment
+        // they switch back.
         for (const key of ['activeStationId', 'splitLeftId', 'splitRightId', 'homeStationId']) {
             if (remap.has(state[key])) state[key] = remap.get(state[key]);
-            else if (state[key] && !TransitApi.isNativeStationId(state[key])) state[key] = null;
         }
-        if (state.destination && state.destination.id && !TransitApi.isNativeStationId(state.destination.id)) {
-            state.destination = remap.has(state.destination.id)
-                ? { ...state.destination, id: remap.get(state.destination.id) }
-                : null;
+        if (state.destination && state.destination.id && remap.has(state.destination.id)) {
+            state.destination = { ...state.destination, id: remap.get(state.destination.id) };
         }
-        state.favourites = state.favourites.filter(fav =>
-            !fav.id || TransitApi.isNativeStationId(fav.id) || remap.has(fav.id));
         state.favourites = state.favourites.map(fav =>
             fav.id && remap.has(fav.id) ? { ...fav, id: remap.get(fav.id) } : fav);
 
@@ -1023,11 +1098,41 @@
         saveState();
         clearBoardMessage();
 
-        if (dropped.length > 0) {
-            showBoardMessage(`Auf ${escapeHtml(label)} nicht gefunden: `
-                + escapeHtml(dropped.map(d => d.name).join(', ')) + '.');
+        if (notFound.length > 0) {
+            showBoardMessage(`<p>Auf ${escapeHtml(label)} nicht gefunden: `
+                + escapeHtml(notFound.map(d => d.name || d.id).join(', '))
+                + '.</p><p class="error-detail">Die Stationen bleiben gespeichert und funktionieren wieder, '
+                + 'sobald die vorherige Datenquelle gewählt ist.</p>');
         }
-        return true;
+        return { ok: true, moved: remap.size > 0, notFound };
+    }
+
+    /** Which kind of source an ID belongs to — the key `altIds` is filed under. */
+    const dialectOfId = (id) => (MotisApi.isMotisId(id) ? 'motis' : 'hafas-rest');
+
+    /**
+     * The search hit that is the saved station, not merely one called the same.
+     *
+     * "Hauptbahnhof" exists in every city, so with coordinates on file the
+     * nearest hit wins — and one further than a couple of kilometres away is
+     * not the same station at all. Without coordinates the first hit is the
+     * best guess available.
+     */
+    const SAME_STATION_MAX_KM = 2;
+    function closestStation(hits, lat, lng) {
+        if (hits.length === 0) return null;
+        if (!isFinite(lat) || !isFinite(lng)) return hits[0];
+
+        let best = null, bestKm = Infinity;
+        for (const hit of hits) {
+            const loc = hit.location || {};
+            if (!isFinite(loc.latitude) || !isFinite(loc.longitude)) continue;
+            const dLat = (loc.latitude - lat) * 111.2;
+            const dLng = (loc.longitude - lng) * 111.2 * Math.cos(lat * Math.PI / 180);
+            const km = Math.sqrt(dLat * dLat + dLng * dLng);
+            if (km < bestKm) { bestKm = km; best = hit; }
+        }
+        return best && bestKm <= SAME_STATION_MAX_KM ? best : null;
     }
 
     async function resolveStationNames() {
@@ -1409,9 +1514,51 @@
      * empty and be indistinguishable from an outage.
      */
     async function switchProviderData() {
-        await remapStationsForProvider();
+        const result = await remapStationsForProvider();
+        if (!result.ok) return result;
         resolveStationNames();
         refreshCurrentView();
+        return result;
+    }
+
+    /**
+     * Switch the data source — or don't.
+     *
+     * Saved stations have to be re-pointed at the new source, which means
+     * asking it. If it cannot be asked, the switch is undone: a board on the
+     * old source with its stations intact beats a board on the new one with
+     * none.
+     */
+    let providerSwitching = false;
+    async function changeProvider(host) {
+        if (providerSwitching) { dom.apiProviderSelect.value = state.apiProvider; return; }
+        const previous = state.apiProvider;
+        TransitApi.setProvider(host);
+        const accepted = TransitApi.getProvider();
+        if (accepted === previous) { dom.apiProviderSelect.value = previous; return; }
+
+        providerSwitching = true;
+        dom.apiProviderSelect.disabled = true;
+        state.apiProvider = accepted;
+        try {
+            const result = await switchProviderData();
+            if (!result.ok) {
+                const failedLabel = TransitApi.getCapabilities().label;
+                TransitApi.setProvider(previous);
+                state.apiProvider = TransitApi.getProvider();
+                showBoardMessage(`
+                    <p class="error-text">${escapeHtml(failedLabel)} ist gerade nicht erreichbar.</p>
+                    <p class="error-detail">Die Datenquelle wurde nicht gewechselt, die gespeicherten
+                       Stationen sind unverändert.</p>`);
+            }
+        } finally {
+            providerSwitching = false;
+            dom.apiProviderSelect.disabled = false;
+            dom.apiProviderSelect.value = state.apiProvider;
+            saveState();
+            updateDataSourceLabel();
+            applyProviderCapabilities();
+        }
     }
 
     function updateDataSourceLabel() {
@@ -1887,6 +2034,20 @@
     const PLACE_KIND_LABELS = { stop: '', poi: 'Ort', address: 'Adresse', osm: 'OSM' };
 
     /** A place is usable if we can name it and locate it. */
+    /**
+     * Where "near here" is for the place lookup: the journey's starting point
+     * if it has a position, otherwise any saved station that does. Undefined
+     * when nothing is known yet — the geocoder then keeps its own default.
+     */
+    function searchBiasCentre() {
+        if (state.homeStationId === HOME_ADDRESS_VALUE && state.homeAddress) {
+            return { lat: state.homeAddress.latitude, lon: state.homeAddress.longitude };
+        }
+        const home = state.stations.find(s => s.id === state.homeStationId);
+        const located = [home, ...state.stations].find(s => s && isFinite(s.lat) && isFinite(s.lng));
+        return located ? { lat: located.lat, lon: located.lng } : undefined;
+    }
+
     function isUsablePlace(place) {
         if (!place || !place.name) return false;
         return !!place.id || (isFinite(place.latitude) && isFinite(place.longitude));
@@ -1912,6 +2073,7 @@
             // actual place to offer — stop matches alone mean the thing you
             // typed wasn't found, just things that sound like it.
             if (state.useGeocoder && !results.some(place => place.kind !== 'stop')) {
+                Geocoder.configure({ centre: searchBiasCentre() });
                 const osm = await Geocoder.search(query);
                 results = results.concat(osm.map(hit => ({
                     kind: 'osm',
@@ -2628,7 +2790,30 @@
     // context), which is fine — the app works the same either way.
     function registerServiceWorker() {
         if (!('serviceWorker' in navigator)) return;
+
+        // A wall display is never reloaded by hand, so when a new version takes
+        // over it reloads itself — otherwise it would run the old scripts until
+        // someone power-cycled it. An interactive tab is left alone: the new
+        // files are used from the next load, and pulling the page out from
+        // under someone mid-search is worse than being one load behind.
+        const hadController = !!navigator.serviceWorker.controller;
+        let reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (!hadController || reloaded) return;   // first install, or already handled
+            if (state.kioskMode || document.hidden) {
+                reloaded = true;
+                window.location.reload();
+            } else {
+                console.info('A new version is installed and will be used from the next load.');
+            }
+        });
+
         navigator.serviceWorker.register('./service-worker.js')
+            .then((registration) => {
+                // Browsers only look for a new worker on navigation; a kiosk
+                // never navigates.
+                setInterval(() => registration.update().catch(() => {}), 60 * 60 * 1000);
+            })
             .catch(e => console.warn('Service worker registration failed:', e));
     }
 
