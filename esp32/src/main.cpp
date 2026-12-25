@@ -155,6 +155,9 @@ void setupAP();
 void setupWebServer();
 void connectWiFi();
 void checkWiFiReconnect();
+void enterRunningMode();
+void superviseUpdate();
+bool timeIsValid();
 void syncNTP();
 void fetchDepartures();
 void parseDeparturesAppend(Stream& stream);
@@ -193,32 +196,15 @@ void setup() {
         connectWiFi();
     }
 
-    if (WiFi.status() != WL_CONNECTED) {
-        // Check if this is an OTA update that can't connect — rollback
-        const esp_partition_t* running = esp_ota_get_running_partition();
-        esp_ota_img_states_t ota_state;
-        if (esp_ota_get_state_partition(running, &ota_state) == ESP_OK) {
-            if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
-                Serial.println("[OTA] WiFi failed after update — rolling back!");
-                esp_ota_mark_app_invalid_rollback_and_reboot();
-                // Does not return
-            }
-        }
-        // Normal case: start AP mode for configuration
+    if (WiFi.status() == WL_CONNECTED) {
+        enterRunningMode();
+    } else {
+        // No network (yet): open the setup hotspot. With saved credentials the
+        // station side keeps trying in the background (see loop()), so a
+        // router that was merely slower to boot than we were does not leave
+        // the device stuck in setup mode until someone power-cycles it.
         appMode = MODE_AP_SETUP;
         setupAP();
-    } else {
-        appMode = MODE_RUNNING;
-        // Mark firmware as valid (confirms OTA if pending)
-        esp_ota_mark_app_valid_cancel_rollback();
-        Serial.println("[OTA] Firmware confirmed valid");
-        syncNTP();
-
-        // Start mDNS
-        if (MDNS.begin(DEVICE_HOSTNAME)) {
-            MDNS.addService("http", "tcp", 80);
-            Serial.println("[mDNS] http://abfahrtsmonitor.local");
-        }
     }
 
     setupWebServer();
@@ -266,8 +252,26 @@ void loop() {
         resetBtnStart = 0;
     }
 
+    superviseUpdate();
+
     if (appMode == MODE_AP_SETUP) {
         dnsServer.processNextRequest();
+        if (WiFi.status() == WL_CONNECTED) {
+            // The saved network came back: leave setup mode.
+            dnsServer.stop();
+            WiFi.softAPdisconnect(true);
+            WiFi.mode(WIFI_STA);
+            enterRunningMode();
+            return;
+        }
+        // Retrying makes the radio leave the hotspot's channel for a moment,
+        // so hold off while somebody is connected to it and configuring.
+        if (wifiSSID.length() > 0 && WiFi.softAPgetStationNum() == 0 &&
+            millis() - lastWifiCheck >= WIFI_RETRY_INTERVAL) {
+            lastWifiCheck = millis();
+            Serial.println("[WiFi] Retrying saved network");
+            WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
+        }
         renderSetupScreen();
         delay(100);
         return;
@@ -277,9 +281,17 @@ void loop() {
     unsigned long now = millis();
 
     // Check WiFi connectivity every 30s
-    if (now - lastWifiCheck >= 30000) {
+    if (now - lastWifiCheck >= WIFI_RETRY_INTERVAL) {
         checkWiFiReconnect();
         lastWifiCheck = now;
+    }
+
+    // The clock is set by SNTP in the background; pick it up whenever it
+    // arrives, however long after boot that is.
+    if (!ntpSynced && timeIsValid()) {
+        ntpSynced = true;
+        lastFetchTime = 0;
+        Serial.println("[NTP] Time set");
     }
 
     // Check sleep mode
@@ -363,14 +375,75 @@ void setupMatrix() {
 
 // ===== WiFi =====
 void setupAP() {
-    WiFi.mode(WIFI_AP);
+    // AP+STA when there is a saved network to keep retrying, AP only otherwise.
+    WiFi.mode(wifiSSID.length() > 0 ? WIFI_AP_STA : WIFI_AP);
     WiFi.softAP(AP_SSID, AP_PASSWORD);
-    
+
     // Start DNS server for captive portal (redirect all to us)
     dnsServer.start(53, "*", WiFi.softAPIP());
-    
+    lastWifiCheck = millis();
+
     Serial.print("AP started. IP: ");
     Serial.println(WiFi.softAPIP());
+}
+
+// Everything that needs a network connection, run once it exists — at boot
+// or later, when a network that was down at boot comes back.
+void enterRunningMode() {
+    appMode = MODE_RUNNING;
+    lastFetchTime = 0;
+    syncNTP();
+    static bool mdnsStarted = false;
+    if (!mdnsStarted && MDNS.begin(DEVICE_HOSTNAME)) {
+        mdnsStarted = true;
+        MDNS.addService("http", "tcp", 80);
+        Serial.println("[mDNS] http://" DEVICE_HOSTNAME ".local");
+    }
+}
+
+// ===== Update supervision =====
+// A freshly installed firmware runs "on probation": the bootloader goes back
+// to the previous one unless the new one confirms itself. arduino-esp32
+// confirms every image before setup() runs unless this hook says otherwise,
+// which would make the probation meaningless — so it is overridden here and
+// the decision is taken in superviseUpdate().
+extern "C" bool verifyRollbackLater() { return true; }
+
+bool timeIsValid() {
+    return core::isPlausibleEpoch((int64_t)time(nullptr));
+}
+
+bool updateOnProbation() {
+    esp_ota_img_states_t state;
+    return esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+           state == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+// Confirms a new firmware once it has shown that it can do its job, and goes
+// back to the previous one if it has not managed within UPDATE_PROBATION_MS.
+// A crash or watchdog reset during probation makes the bootloader go back on
+// its own.
+//
+// "Can do its job" means: joined the network and got the time, i.e. the WiFi
+// and TLS-relevant parts work and the portal is reachable for another update.
+// A device without saved WiFi (firmware uploaded through the setup hotspot)
+// has nothing to prove beyond reaching loop() with the portal running.
+void superviseUpdate() {
+    static bool decided = false;
+    if (decided) return;
+    if (!updateOnProbation()) { decided = true; return; }
+
+    bool healthy = (wifiSSID.length() == 0) ||
+                   (WiFi.status() == WL_CONNECTED && timeIsValid());
+    if (healthy) {
+        esp_ota_mark_app_valid_cancel_rollback();
+        decided = true;
+        Serial.println("[OTA] New firmware confirmed");
+    } else if (millis() > UPDATE_PROBATION_MS) {
+        Serial.println("[OTA] New firmware did not get online, going back to the previous one");
+        esp_ota_mark_app_invalid_rollback_and_reboot();  // does not return
+        decided = true;  // only reached if there is no previous firmware
+    }
 }
 
 void connectWiFi() {
@@ -392,38 +465,28 @@ void connectWiFi() {
     }
 }
 
+// Non-blocking: asks the WiFi stack to try again and returns. The result is
+// picked up by the WiFi.status() checks in loop().
 void checkWiFiReconnect() {
     if (WiFi.status() != WL_CONNECTED) {
         Serial.println("WiFi lost, reconnecting...");
         WiFi.disconnect();
         WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
-        unsigned long start = millis();
-        while (WiFi.status() != WL_CONNECTED && millis() - start < 5000) {
-            delay(100);
-        }
-        if (WiFi.status() == WL_CONNECTED) {
-            Serial.println("WiFi reconnected: " + WiFi.localIP().toString());
-        }
     }
 }
 
 void syncNTP() {
     configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.nist.gov");
     Serial.print("Syncing NTP");
-    int attempts = 0;
-    struct tm timeinfo;
-    while (!getLocalTime(&timeinfo) && attempts < 10) {
+    for (int attempts = 0; attempts < 10 && !timeIsValid(); attempts++) {
         Serial.print(".");
         delay(500);
-        attempts++;
     }
-    if (attempts < 10) {
-        ntpSynced = true;
-        Serial.println(" OK");
-    } else {
-        ntpSynced = true; // Allow operation with potentially wrong time
-        Serial.println(" TIMEOUT (proceeding anyway)");
-    }
+    // No guessing: with a wrong clock every departure would be shown with a
+    // wrong countdown. SNTP keeps trying in the background and loop() picks
+    // the time up when it arrives.
+    ntpSynced = timeIsValid();
+    Serial.println(ntpSynced ? " OK" : " not yet (retrying in background)");
 }
 
 // The address the portal is canonically reached at right now.
@@ -549,6 +612,12 @@ void setupWebServer() {
         doc["uptime_seconds"] = millis() / 1000;
         doc["data_stale"] = (lastSuccessfulFetch > 0 && millis() - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
         doc["free_heap"] = ESP.getFreeHeap();
+        // Diagnostics
+        doc["firmware"] = FW_VERSION;
+        doc["time_valid"] = timeIsValid();
+        doc["wifi_rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
+        doc["reset_reason"] = (int)esp_reset_reason();
+        doc["update_on_probation"] = updateOnProbation();
         doc["auth_enabled"] = authEnabled;
         // Lets the portal ask for a device password during first-time setup.
         doc["needs_admin_password"] = (authPassword.length() == 0);
