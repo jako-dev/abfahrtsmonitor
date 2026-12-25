@@ -11,7 +11,7 @@
 // of old and new files. Nobody has to remember to bump it. The literal below
 // is only what an unstamped copy (local development, a plain file copy) uses;
 // the fetch handler revalidates in the background, so those still update.
-const CACHE_VERSION = '67b2a732b895';
+const CACHE_VERSION = 'd75d234cc0e9';
 const CACHE_NAME = `abfahrtsmonitor-shell-${CACHE_VERSION}`;
 
 // Everything index.html loads before the board can render. If one of these is
