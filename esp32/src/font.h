@@ -1,6 +1,8 @@
 #pragma once
 #include <Arduino.h>
 
+#include "core_text.h"
+
 // 4x6 pixel font for LED matrix (compact, fits 3 rows on 32px height)
 // Each character is 4 columns wide, 7 rows tall
 // Stored as column bytes (LSB = top row)
@@ -138,23 +140,22 @@ inline char nextGlyph(const char*& p) {
     uint8_t c = (uint8_t)*p++;
     if (c < 0x80) return (char)c;
 
+    // Accented letters are drawn as their base letter (and typographic
+    // dashes and quotes as plain ones): the font has no glyphs of their own
+    // for them. See core::foldToAscii.
     if ((c & 0xE0) == 0xC0 && ((uint8_t)*p & 0xC0) == 0x80) {
-        uint16_t cp = ((c & 0x1F) << 6) | ((uint8_t)*p++ & 0x3F);
-        switch (cp) {
-            case 0x00C4: return 'A';  // A-umlaut
-            case 0x00D6: return 'O';  // O-umlaut
-            case 0x00DC: return 'U';  // U-umlaut
-            case 0x00E4: return 'a';
-            case 0x00F6: return 'o';
-            case 0x00FC: return 'u';
-            case 0x00DF: return 's';  // sharp s
-            case 0x00E9: case 0x00E8: return 'e';
-            case 0x00C9: case 0x00C8: return 'E';
-            default: return '?';
-        }
+        uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | ((uint8_t)*p++ & 0x3F);
+        return core::foldToAscii(cp);
+    }
+    if ((c & 0xF0) == 0xE0 && ((uint8_t)p[0] & 0xC0) == 0x80 && ((uint8_t)p[1] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)((uint8_t)p[0] & 0x3F) << 6) |
+                      ((uint8_t)p[1] & 0x3F);
+        p += 2;
+        return core::foldToAscii(cp);
     }
 
-    // 3- and 4-byte sequences have no equivalent — skip their continuation bytes
+    // Anything else (4-byte sequences, malformed input) has no equivalent —
+    // skip its continuation bytes
     while (((uint8_t)*p & 0xC0) == 0x80) p++;
     return '?';
 }

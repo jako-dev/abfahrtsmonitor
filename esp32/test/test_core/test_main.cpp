@@ -4,6 +4,7 @@
 
 #include "core_http.h"
 #include "core_manifest.h"
+#include "core_text.h"
 #include "core_time.h"
 #include "core_version.h"
 
@@ -159,6 +160,66 @@ void test_digest_matches_hex() {
     TEST_ASSERT_FALSE(core::isHexDigest("0123", 3));
 }
 
+// What the panel draws for a UTF-8 string, decoded the way font.h does it.
+static void assertFolds(const char* expected, const char* utf8) {
+    char out[64];
+    size_t n = 0;
+    const unsigned char* p = (const unsigned char*)utf8;
+    while (*p && n < sizeof(out) - 1) {
+        uint32_t cp = *p++;
+        if ((cp & 0xE0) == 0xC0) {
+            cp = ((cp & 0x1F) << 6) | (*p++ & 0x3F);
+        } else if ((cp & 0xF0) == 0xE0) {
+            cp = ((cp & 0x0F) << 12) | ((uint32_t)(p[0] & 0x3F) << 6) | (p[1] & 0x3F);
+            p += 2;
+        }
+        out[n++] = core::foldToAscii(cp);
+    }
+    out[n] = '\0';
+    TEST_ASSERT_EQUAL_STRING(expected, out);
+}
+
+static void test_station_names_fold_to_ascii() {
+    // What the font folded before, and still must.
+    assertFolds("Schonhauser Allee", "Schönhauser Allee");
+    assertFolds("AOUaous", "ÄÖÜäöüß");
+    assertFolds("Cafe E", "Café È");
+
+    // Names from the rest of Europe, as Transitous sends them.
+    assertFolds("Kobenhavn H", "København H");
+    assertFolds("Decin hlavni nadrazi", "Děčín hlavní nádraží");
+    assertFolds("Chateau de Vincennes", "Château de Vincennes");
+    assertFolds("Lodz Fabryczna", "Łódź Fabryczna");
+    assertFolds("Malmo C", "Malmö C");
+    assertFolds("Gyor", "Győr");
+    assertFolds("A Coruna", "A Coruña");
+    assertFolds("Besiktas", "Beşiktaş");
+    assertFolds("Iasi", "Iași");
+    assertFolds("Arhus", "Århus");
+    assertFolds("Aeroport d'Orly", "Aéroport d’Orly");
+    assertFolds("Arcueil - Laplace RER", "Arcueil – Laplace RER");
+
+    // ASCII is untouched; what has no stand-in is marked, not dropped.
+    TEST_ASSERT_EQUAL_CHAR('A', core::foldToAscii('A'));
+    TEST_ASSERT_EQUAL_CHAR('~', core::foldToAscii('~'));
+    TEST_ASSERT_EQUAL_CHAR('?', core::foldToAscii(0x0416));   // Cyrillic
+    TEST_ASSERT_EQUAL_CHAR('?', core::foldToAscii(0x4E2D));   // CJK
+    TEST_ASSERT_EQUAL_CHAR('?', core::foldToAscii(0x1F68B));  // emoji
+    TEST_ASSERT_EQUAL_CHAR('?', core::foldToAscii(0x0080));
+
+    // The table covers its whole range with letters (and the two signs in it).
+    for (uint32_t cp = 0x00C0; cp <= 0x017F; cp++) {
+        const char c = core::foldToAscii(cp);
+        const bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        TEST_ASSERT_TRUE_MESSAGE(letter || cp == 0x00D7 || cp == 0x00F7, "U+00C0..U+017F");
+    }
+    TEST_ASSERT_EQUAL_CHAR('A', core::foldToAscii(0x00C0));
+    TEST_ASSERT_EQUAL_CHAR('s', core::foldToAscii(0x017F));
+    TEST_ASSERT_EQUAL_CHAR('O', core::foldToAscii(0x00D8));
+    TEST_ASSERT_EQUAL_CHAR('l', core::foldToAscii(0x0142));
+    TEST_ASSERT_EQUAL_CHAR('z', core::foldToAscii(0x017E));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_epoch_reference_points);
@@ -175,5 +236,6 @@ int main() {
     RUN_TEST(test_trusted_origin_decision);
     RUN_TEST(test_release_tag_is_url_safe);
     RUN_TEST(test_digest_matches_hex);
+    RUN_TEST(test_station_names_fold_to_ascii);
     return UNITY_END();
 }

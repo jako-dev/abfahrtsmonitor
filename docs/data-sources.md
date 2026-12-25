@@ -17,6 +17,7 @@ day-to-day use.
 - [What the line search does not do](#what-the-line-search-does-not-do)
 - [Line colours](#line-colours)
 - [Map tiles](#map-tiles)
+- [The hardware display](#the-hardware-display)
 
 ## Providers
 
@@ -244,3 +245,47 @@ If tiles can't be reached at all — offline, blocked, or the tile server is
 down — the map falls back to a self-contained SVG schematic drawn from the same
 coordinates. Routes, stops and vehicles still render; only the streets are
 missing.
+
+## The hardware display
+
+The ESP32 firmware does not share code with the web app; its sources are
+implemented in `esp32/lib/transit` (requests and parsing, unit tested on the
+host against recorded answers) and wired up in `esp32/src/main.cpp`. It asks
+BVG, VBB or Transitous, and what is written above about the two vocabularies
+applies to it as well. Where it differs:
+
+- **Station IDs.** The firmware stores each station's position with it. On a
+  change of source a station is searched by name near that position and only
+  accepted within one kilometre of it, so a same-named stop in another town is
+  not adopted. A station without a counterpart is kept and marked instead of
+  dropped. MOTIS IDs carry the name of the dataset they came from, and some of
+  those names change when the dataset is replaced; when Transitous answers 404
+  for a saved ID, the firmware asks for the board at the station's position
+  (`center` and `radius` instead of `stopId`) until the station is looked up
+  again.
+- **Duplicates.** Transitous merges overlapping feeds, so one train can be
+  listed twice, with the destination spelled differently or filed under
+  another line. The firmware collapses two entries that share the timetable
+  time and either the train number (for buses and trams together with the
+  line) or the line together with the destination, by name or by a terminus
+  within 200 m, and keeps the copy with real-time data. The rules are narrow
+  on purpose: the two directions of a short line can leave a stop in the same
+  minute, and a train shown twice is better than one not shown.
+- **Polling.** Transitous is asked every two minutes, 720 requests a day per
+  station. The firmware fetches more departures than it shows (three more per
+  30 s of the interval, at most 24 per station and request) and picks the
+  board from them every second, so rows count down and move up in between.
+  The pool holds 30 departures for all stations together and is shared out
+  evenly: there is no reserve once the rows per station reach 30 divided by
+  the number of stations (15, 10, 7, 6 rows for two to five stations), and a
+  row that leaves is then only replaced by the next request. A station that
+  fails for one round keeps the rows the previous round fetched for it.
+- **Contact information.** Unlike a browser, the firmware can set a
+  `User-Agent`, and does: project name, version and repository address.
+- **Responses.** Asked with HTTP/1.1, Transitous answers with chunked
+  encoding, which cannot be handed to the JSON parser straight from the
+  socket; transport.rest sends a `Content-Length`. The firmware asks every
+  source with HTTP/1.0, gets a plain body from all of them and parses it
+  while receiving.
+- **Another MOTIS server** is one more row in the provider table, added
+  through build flags (see the README).
