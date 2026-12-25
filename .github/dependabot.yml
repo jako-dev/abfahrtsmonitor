@@ -1,0 +1,12 @@
+# Keeps the GitHub Actions used by the workflows current. The firmware's own
+# dependencies are pinned in esp32/platformio.ini, which Dependabot cannot
+# read — raise those by hand, one at a time, with the build and tests green.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

@@ -23,9 +23,12 @@ const Geocoder = (() => {
     const MIN_INTERVAL_MS = 1000;  // be a polite guest on a donated service
     const MAX_RESULTS = 5;
 
-    // Berlin + Brandenburg. Keeps "Hauptbahnhof" from resolving to Hamburg.
-    const DEFAULT_BBOX = { minLon: 11.2, minLat: 51.3, maxLon: 14.8, maxLat: 53.7 };
-    const DEFAULT_CENTRE = { lat: 52.52, lon: 13.405 };
+    // Germany and its border regions — the area the transport sources cover.
+    // The box only keeps answers on the right continent; which "Hauptbahnhof"
+    // is meant is decided by the centre, which the app sets to wherever the
+    // user's own stations are (see configure()).
+    const DEFAULT_BBOX = { minLon: 5.5, minLat: 47.0, maxLon: 15.6, maxLat: 55.2 };
+    const DEFAULT_CENTRE = { lat: 51.16, lon: 10.45 };
 
     let enabled = true;
     let bbox = { ...DEFAULT_BBOX };
@@ -35,7 +38,9 @@ const Geocoder = (() => {
     function configure(opt = {}) {
         if (typeof opt.enabled === 'boolean') enabled = opt.enabled;
         if (opt.bbox) bbox = { ...bbox, ...opt.bbox };
-        if (opt.centre) centre = { ...centre, ...opt.centre };
+        if (opt.centre && isFinite(opt.centre.lat) && isFinite(opt.centre.lon)) {
+            centre = { lat: opt.centre.lat, lon: opt.centre.lon };
+        }
     }
 
     const isEnabled = () => enabled;

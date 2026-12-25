@@ -6,23 +6,30 @@
  */
 'use strict';
 
-// Bump this whenever a shell file changes so clients pick up the new set
-// instead of serving a stale mix of old and new files.
-const CACHE_VERSION = 'v4';
+// Stamped with the commit by the deploy workflow (.github/workflows/pages.yml),
+// so every deployment gets its own cache and no client is left serving a mix
+// of old and new files. Nobody has to remember to bump it. The literal below
+// is only what an unstamped copy (local development, a plain file copy) uses;
+// the fetch handler revalidates in the background, so those still update.
+const CACHE_VERSION = 'dev';
 const CACHE_NAME = `abfahrtsmonitor-shell-${CACHE_VERSION}`;
 
+// Everything index.html loads before the board can render. If one of these is
+// missing from the cache the app does not start offline — tests/web checks
+// this list against the <script> and <link> tags in index.html.
 const SHELL_FILES = [
     './',
     './index.html',
     './manifest.json',
     './css/styles.css',
+    './js/motis.js',
     './js/api.js',
-    './js/app.js',
     './js/config.js',
     './js/led-renderer.js',
     './js/map.js',
     './js/journey.js',
     './js/geocode.js',
+    './js/app.js',
     './icons/icon-192.png',
     './icons/icon-512.png'
 ];
@@ -39,11 +46,16 @@ const OPTIONAL_FILES = [
     './vendor/leaflet/leaflet.css'
 ];
 
+// `cache: 'reload'` bypasses the browser's HTTP cache. Without it a new
+// service worker can fill its fresh cache with the very files it was meant
+// to replace.
+const fresh = (file) => new Request(file, { cache: 'reload' });
+
 self.addEventListener('install', (event) => {
     event.waitUntil(
         caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(SHELL_FILES).then(() => Promise.all(
-                OPTIONAL_FILES.map((file) => cache.add(file).catch(() => {}))
+            .then((cache) => cache.addAll(SHELL_FILES.map(fresh)).then(() => Promise.all(
+                OPTIONAL_FILES.map((file) => cache.add(fresh(file)).catch(() => {}))
             )))
             .then(() => self.skipWaiting())
     );
@@ -60,6 +72,13 @@ self.addEventListener('activate', (event) => {
     );
 });
 
+/** Store a good response; never an error page or an opaque one. */
+function remember(request, response) {
+    if (!response || !response.ok || response.type !== 'basic') return;
+    const copy = response.clone();
+    caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+}
+
 self.addEventListener('fetch', (event) => {
     const request = event.request;
     if (request.method !== 'GET') return;
@@ -67,9 +86,8 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(request.url);
 
     // Only ever handle same-origin app-shell requests. Departure/search API
-    // calls go to v6.bvg.transport.rest / v6.vbb.transport.rest and must
-    // always hit the network — caching them would let the board silently
-    // show old departures as if they were current.
+    // calls go to other hosts and must always hit the network — caching them
+    // would let the board silently show old departures as if they were current.
     if (url.origin !== self.location.origin) return;
 
     // Network-first for the HTML document and for config.json, so a deployed
@@ -83,20 +101,31 @@ self.addEventListener('fetch', (event) => {
         event.respondWith(
             fetch(request)
                 .then((response) => {
-                    if (response.ok) {
-                        const copy = response.clone();
-                        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-                    }
+                    remember(request, response);
                     return response;
                 })
-                .catch(() => caches.match(fallback))
+                .catch(() => caches.match(request).then((hit) => hit || caches.match(fallback)))
         );
         return;
     }
 
-    // Cache-first for static assets (CSS/JS/icons) — they're versioned by
-    // CACHE_VERSION, not by content, so a cache hit is always correct.
+    // Stale-while-revalidate for static assets (CSS/JS/icons): answer from the
+    // cache at once, and refresh the cached copy in the background. On a
+    // stamped deployment the cache is already exactly this version and the
+    // refresh changes nothing; on an unstamped one it is what makes an edited
+    // file arrive at all, one load later.
     event.respondWith(
-        caches.match(request).then((cached) => cached || fetch(request))
+        caches.match(request).then((cached) => {
+            const network = fetch(request)
+                .then((response) => {
+                    remember(request, response);
+                    return response;
+                });
+            if (cached) {
+                event.waitUntil(network.catch(() => {}));
+                return cached;
+            }
+            return network;
+        })
     );
 });

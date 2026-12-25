@@ -1,0 +1,38 @@
+name: Test Web App
+
+# The web app has no build step, so these tests are the only thing standing
+# between a change and the deployed site. They run on Node's built-in test
+# runner — no dependencies to install or keep up to date.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'esp32/**'
+      - '**.md'
+  pull_request:
+    paths-ignore:
+      - 'esp32/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check
+        run: |
+          set -euo pipefail
+          for file in js/*.js service-worker.js; do node --check "$file"; done
+
+      - name: Unit tests
+        run: node --test "tests/web/*.test.js"

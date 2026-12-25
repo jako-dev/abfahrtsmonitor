@@ -99,6 +99,16 @@ jobs:
           # Tells Pages to serve the tree as-is instead of running it through
           # Jekyll, which would drop any path starting with an underscore.
           touch _stage/.nojekyll
+
+          # Give this deployment its own service-worker cache. Without it the
+          # cache name never changes, and installed clients keep serving the
+          # scripts they first downloaded.
+          BUILD_ID=$(git rev-parse --short=12 HEAD)
+          sed -i "s/^const CACHE_VERSION = '[^']*';/const CACHE_VERSION = '${BUILD_ID}';/" _stage/service-worker.js
+          if ! grep -q "^const CACHE_VERSION = '${BUILD_ID}';" _stage/service-worker.js; then
+            echo "::error::Could not stamp CACHE_VERSION into service-worker.js"
+            exit 1
+          fi
           echo "Staged $(find _stage -type f | wc -l) files ($missing declared paths absent)"
 
       - name: Publish
