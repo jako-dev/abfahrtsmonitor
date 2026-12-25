@@ -28,6 +28,10 @@
 #define AP_SSID "Abfahrtsmonitor"
 #define AP_PASSWORD ""  // Open AP for setup
 #define WIFI_CONNECT_TIMEOUT 15000  // ms
+#define WIFI_RETRY_INTERVAL 30000   // ms between attempts to rejoin the saved network
+// How long a newly installed firmware has to get online before the device
+// goes back to the previous one.
+#define UPDATE_PROBATION_MS 180000
 // mDNS name: the portal is reachable as http://<DEVICE_HOSTNAME>.local/
 #define DEVICE_HOSTNAME "abfahrtsmonitor"
 

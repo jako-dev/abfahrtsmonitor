@@ -545,11 +545,12 @@ Things to know before relying on it:
   case for `v0.1.0`, the only release at the time of writing.
 - **Updates are not signed**, and the device does not check the server's TLS
   certificate when downloading. See [Security](#security).
-- **A firmware that boots but cannot reach the WiFi is not rolled back to the
-  previous version on its own.** It starts the setup network instead, from
-  where a working `.bin` can be uploaded. The firmware does contain rollback
-  code, but in the current build it does not take effect; see
-  [Known limitations](#known-limitations).
+- **A new firmware runs on probation.** It is kept once it has joined the WiFi
+  and received the time. If it has not managed that within three minutes, or
+  crashes before, the device goes back to the previous firmware by itself. So
+  an update installed while the router is down is undone. A firmware uploaded
+  through the setup network on a device without saved WiFi is kept as soon as
+  it runs. This has been built and reviewed but not yet tried on a device.
 
 ---
 
@@ -629,7 +630,7 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | Garbled display | HUB75 wiring, loose jumpers |
 | "Warte auf Daten..." does not go away | No station added, no internet, or the data source is down. The serial monitor shows the HTTP status |
 | Blinking red dot | No successful poll for more than five minutes. Check WiFi and internet |
-| Device is back in setup mode after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting) and does not retry on its own. Power-cycle it |
+| Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
 | No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
 | Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
 | Destination looks wrong | Umlauts are folded to ASCII (ä→a, ö→o, ü→u, ß→s) because the 4×7 font has no accented glyphs. Long destinations are cut off |
@@ -672,10 +673,6 @@ port 80 to the internet.
 
 ## Known limitations
 
-- **No automatic firmware rollback.** `main.cpp` contains code meant to revert
-  an update that cannot reach the WiFi, but the Arduino core confirms a new
-  image as valid before that code runs, so it never triggers. A bad update has
-  to be replaced by upload from the setup network or over USB.
 - **The hardware display is Berlin/Brandenburg only**, and its time zone is
   fixed to German local time.
 - **Everything depends on free third-party services** with no availability
