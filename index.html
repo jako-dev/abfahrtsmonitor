@@ -36,9 +36,10 @@
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="css/styles.css">
     <!-- Compact mode: the same app in a short or a narrow box. The media
-         attribute is the condition for a top-level page; js/embed.js swaps in
-         the wider one for a page inside a frame (a Home Assistant card). -->
-    <link rel="stylesheet" href="css/compact.css" id="compact-css" media="(max-width: 620px), (max-height: 600px), (max-height: 760px) and (max-width: 1023px)">
+         attribute is the condition for a page inside a frame (a Home Assistant
+         card); js/embed.js narrows it for a page of its own. This way round
+         the sheet holds back the first paint wherever a card needs it. -->
+    <link rel="stylesheet" href="css/compact.css" id="compact-css" media="(max-width: 620px), (max-height: 760px)">
     <script src="js/embed.js"></script>
 </head>
 <body>

@@ -2,8 +2,8 @@
    Abfahrtsmonitor — compact mode
 
    Loaded after styles.css and only where the page is a short or a narrow box:
-   the <link> in index.html carries the condition in its media attribute, and
-   js/embed.js widens it for a page that runs inside a frame.
+   the <link> in index.html carries the condition for a page inside a frame in
+   its media attribute, and js/embed.js narrows it for a page of its own.
 
      top-level page   narrower than 621px (a phone), or
                       shorter than 601px (a phone on its side, a 7" tablet), or

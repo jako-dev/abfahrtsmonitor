@@ -904,7 +904,7 @@ abfahrtsmonitor/
 │   ├── styles.css          # Themes, layout, line colours, touch sizes
 │   └── compact.css         # Compact mode: phones, short windows, Home Assistant cards
 ├── js/
-│   ├── embed.js            # Runs first: picks the compact-mode condition for a page inside a frame
+│   ├── embed.js            # Runs first: tells a page of its own from a card in a frame (compact mode, scrolling)
 │   ├── api.js              # Data source registry + transport.rest client
 │   ├── motis.js            # Transitous (MOTIS) adapter
 │   ├── config.js           # config.json + URL parameter config

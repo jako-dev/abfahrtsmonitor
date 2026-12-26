@@ -197,6 +197,7 @@ button, input, select, label, a, [role="button"] { touch-action: manipulation; }
     /* Header and board share this surface, so keeping clear of the notch and
        the home indicator is padding here rather than in each of them. */
     padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    transition: padding-left var(--slow) var(--ease);
 }
 
 .display-header {
@@ -221,6 +222,10 @@ button, input, select, label, a, [role="button"] { touch-action: manipulation; }
    the switch dropping to a second line once the settings panel is open. */
 @media (min-width: 901px) {
     .display-header { flex-wrap: nowrap; }
+
+    /* Beside the open panel the board is no longer at the device's left edge:
+       the notch is the panel's to keep clear of. */
+    .settings-panel.open ~ .display { padding-left: 0; }
 }
 
 .station-name {
@@ -429,7 +434,9 @@ button, input, select, label, a, [role="button"] { touch-action: manipulation; }
 
 /* ===== Settings panel ===== */
 .settings-panel {
-    --panel-width: 340px;
+    /* The notch side is padding inside the panel (below), so it comes on top
+       of the width rather than out of it. */
+    --panel-width: calc(340px + var(--safe-left));
     width: var(--panel-width);
     flex-shrink: 0;
     display: flex;
@@ -444,10 +451,14 @@ button, input, select, label, a, [role="button"] { touch-action: manipulation; }
     transition: margin-left var(--slow) var(--ease), visibility 0s linear var(--slow);
 }
 
+/* Opening, visibility is not part of the transition at all. With a zero
+   delay it would still be one wherever the duration is not zero (the
+   reduced-motion rule sets 0.01ms), the panel would count as hidden for that
+   instant, and the focus that openSettings() moves into it would be refused. */
 .settings-panel.open {
     margin-left: 0;
     visibility: visible;
-    transition-delay: 0s;
+    transition: margin-left var(--slow) var(--ease);
 }
 
 /* Dims the board while the panel lies over it (narrow screens only, see the
@@ -836,7 +847,7 @@ input.walk-time-input {
 .board-header,
 .departure-row {
     display: grid;
-    grid-template-columns: 4rem 1fr 3.5rem 6rem;
+    grid-template-columns: 4rem 1fr 4rem 6rem;
     gap: var(--space-3);
     align-items: center;
     padding: 0 var(--gutter);
@@ -910,13 +921,13 @@ input.walk-time-input {
     text-overflow: ellipsis;
 }
 
+/* No ellipsis here: "2 (U1/U3)" cut to "2 (U1/..." names no platform. The
+   column holds it on one line, and anything longer wraps instead. */
 .col-platform {
     font-size: var(--text-sm);
     color: var(--text-3);
     text-align: right;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.2;
 }
 
 .col-departure {
@@ -1470,6 +1481,15 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
     pointer-events: auto;
 }
 
+/* Hidden, the controls keep their place, so that nothing moves when a mouse
+   comes over the page. Without hover nothing comes over the page: a tap calls
+   them back, and until then their place is the board's. On a touch screen it
+   is a finger-sized row, and below 901px a whole second one. */
+@media (hover: none) {
+    body.kiosk-mode:not(.kiosk-reveal) .header-right .btn-icon,
+    body.kiosk-mode:not(.kiosk-reveal) .view-switch { display: none; }
+}
+
 .kiosk-exit-hint {
     position: fixed;
     left: 50%;
@@ -1504,6 +1524,18 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
 .search-results,
 .station-tabs { overscroll-behavior: contain; }
 
+/* Inside a frame the page behind is the host's dashboard, and that has to
+   keep scrolling when the pointer or the finger is on the card. (js/embed.js
+   sets data-embedded; the attribute is what lets these outrank the rules
+   above, the one on body and the one in compact.css.) */
+html[data-embedded] body,
+html[data-embedded] .settings-content,
+html[data-embedded] .departures-list,
+html[data-embedded] .journey-results,
+html[data-embedded] .journey-view,
+html[data-embedded] .search-results,
+html[data-embedded] .station-tabs { overscroll-behavior: auto; }
+
 /* ===== Scrollbars ===== */
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -1531,7 +1563,7 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
     /* Too narrow to push the board aside: the panel lies over it. It has to
        clear the map, whose toolbar sits at 1100 and Leaflet's panes below. */
     .settings-panel {
-        --panel-width: min(380px, 88vw);
+        --panel-width: min(calc(380px + var(--safe-left)), 88vw);
         position: fixed;
         inset: 0 auto 0 0;
         z-index: 1210;
@@ -1640,7 +1672,8 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
     select { min-height: 44px; }
 
     .btn-icon { width: 44px; height: 44px; font-size: 1.25rem; }
-    .view-btn { min-height: 40px; }
+    /* Below 1280px the buttons are icons only: as wide as a finger, too. */
+    .view-btn { min-width: 44px; min-height: 40px; justify-content: center; }
     .view-btn svg { width: 18px; height: 18px; }
 
     .btn-primary { min-height: 44px; }
@@ -1656,7 +1689,9 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
     .filter-toggles { gap: 0 var(--space-2); }
 
     .saved-station { min-height: 48px; padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); }
-    .station-info { font-size: var(--text-base); }
+    /* The whole name, on two lines if need be: beside 40px buttons and a
+       16px field, one line holds nine characters of it. */
+    .station-info { font-size: var(--text-base); white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
     .btn-home, .btn-remove { width: 40px; height: 40px; font-size: 1.25rem; flex-shrink: 0; }
     .btn-home { font-size: 1.05rem; }
     input.walk-time-input { width: 3.5rem; min-height: 40px; padding: var(--space-1) var(--space-2); }
@@ -1665,17 +1700,33 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
     .search-results { max-height: min(320px, 50vh); }
 
     /* Journey */
-    .fav-chip { min-height: 40px; padding: 0 var(--space-3); font-size: var(--text-base); }
-    .fav-remove { padding: var(--space-2) 0 var(--space-2) var(--space-2); }
+    /* The × is the end of the chip, at the chip's height and 40px wide, not a
+       sliver beside the name that the thumb takes for the chip itself. */
+    .fav-chip { min-height: 40px; padding: 0 0 0 var(--space-3); font-size: var(--text-base); }
+    .fav-remove { align-self: stretch; display: flex; align-items: center; justify-content: center; min-width: 40px; padding: 0; }
 
     /* Map */
-    .map-filter { min-width: 36px; height: 36px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
+    .map-filter { min-width: 40px; height: 40px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
     .map-filters { gap: var(--space-2); }
     .map-live { min-height: 40px; }
     .map-reload-area { min-height: 44px; }
     /* Leaflet's stylesheet loads with the map, after this one: the extra
        class is what lets this win over its 30px. */
     .map-view .leaflet-touch .leaflet-bar a { width: 40px; height: 40px; line-height: 40px; }
+}
+
+/* The 40px buttons and the 16px field take 32px from the station name; beside
+   the board the panel gets them back. (Below 901px, where it lies over the
+   board, it is this wide already.) */
+@media (pointer: coarse) and (min-width: 901px) {
+    .settings-panel { --panel-width: calc(380px + var(--safe-left)); }
+}
+
+/* Up to 1023px that panel and a header of finger-sized controls leave the
+   title no room at all. While the panel is open the clock steps aside for it. */
+@media (pointer: coarse) and (min-width: 901px) and (max-width: 1023px) {
+    .settings-panel.open ~ .display .clock { display: none; }
+}
 }
 
 /* Without hover, :hover is whatever was tapped last and stays lit until the
@@ -1719,4 +1770,10 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
     }
+
+    /* 0.01ms is still a transition, and for that instant it holds back the
+       visibility the panel's controls inherit: the focus openSettings() moves
+       into the panel would be refused. Opening, nothing in it transitions. */
+    .settings-panel.open,
+    .settings-panel.open * { transition-duration: 0s !important; }
 }

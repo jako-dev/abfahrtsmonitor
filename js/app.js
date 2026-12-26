@@ -897,6 +897,10 @@
         // Escape takes back the last thing that was opened: kiosk mode, then
         // an open result list, then the settings panel.
         document.addEventListener('keydown', (e) => {
+            // Tab in kiosk mode is on its way to the header controls. Where
+            // they give up their place while hidden (no hover, styles.css),
+            // they have to be back before the focus can land on them.
+            if (e.key === 'Tab' && state.kioskMode) revealKioskControls(true);
             if (e.key !== 'Escape') return;
             if (state.kioskMode) {
                 exitKioskMode();
@@ -2937,9 +2941,16 @@
                 document.body.classList.add('kiosk-reveal');
             }, KIOSK_REVEAL_DELAY_MS);
         }
-        kioskRevealTimer = setTimeout(() => {
-            document.body.classList.remove('kiosk-reveal');
-        }, KIOSK_REVEAL_MS);
+        kioskRevealTimer = setTimeout(hideKioskControls, KIOSK_REVEAL_MS);
+    }
+
+    /** The reveal is over, unless one of the controls holds the keyboard focus. */
+    function hideKioskControls() {
+        if (document.querySelector('.display-header :focus-visible')) {
+            kioskRevealTimer = setTimeout(hideKioskControls, KIOSK_REVEAL_MS);
+            return;
+        }
+        document.body.classList.remove('kiosk-reveal');
     }
 
     /**

@@ -14,7 +14,16 @@ test('compact mode is switched by the media attribute embed.js rewrites', () => 
     assert.ok(link, 'index.html does not load css/compact.css');
     assert.match(link[0], /\bid="compact-css"/, 'the compact stylesheet lost the id js/embed.js looks for');
     assert.match(link[0], /\bmedia="[^"]*max-width: 620px[^"]*"/, 'a phone-width page must always be compact');
-    assert.match(read('js/embed.js'), /getElementById\('compact-css'\)/);
+    // The link carries the condition for a frame, and embed.js narrows it for a
+    // page of its own. The other way round the sheet would not hold back the
+    // first paint of a wide, short card, which then flashes the full layout.
+    assert.match(link[0], /\bmedia="\(max-width: 620px\), \(max-height: 760px\)"/, 'the link must carry the condition for a frame');
+    const embed = read('js/embed.js');
+    assert.match(embed, /getElementById\('compact-css'\)/);
+    const own = embed.match(/window\.self === window\.top\) \{[^}]*link\.media = '([^']+)'/);
+    assert.ok(own, 'embed.js no longer sets the condition for a page of its own');
+    assert.match(own[1], /max-width: 620px/, 'a phone-width page must always be compact');
+    assert.match(own[1], /\(max-height: 760px\) and \(max-width: 1023px\)/, 'an iPad in landscape lost the full layout');
 
     // It has to run before the first paint: not deferred, and after the link.
     const script = html.match(/<script[^>]+src="js\/embed\.js"[^>]*>/);
