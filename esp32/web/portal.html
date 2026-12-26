@@ -1102,6 +1102,7 @@
     // device does not use. Unless the person has used them again since the
     // change was sent (`asOf`: `uses` at that moment), they are open again to
     // what the device reports, and the device is asked.
+    let releases = 0;
     function releaseControls(controls, asOf) {
         let released = false;
         for (const el of controls) {
@@ -1110,6 +1111,7 @@
             released = true;
         }
         if (!released) return;
+        releases++;
         settingsLoaded = false;
         if (!settingsAsking) loadSettings();
     }
@@ -1119,6 +1121,7 @@
     let settingsAsking = false;  // a request, or a retry of it, is under way
     async function loadSettings() {
         settingsAsking = true;
+        const releasesBefore = releases;
         const changesBefore = designChanges;
         const providerBefore = providerChanges;
         try {
@@ -1161,6 +1164,12 @@
             settingsLoaded = true;
             settingsAsking = false;
             settingsTries = 0;
+            // Asked before a control was released: for that control the
+            // answer may be older than a change the device took meanwhile.
+            if (releases !== releasesBefore) {
+                settingsLoaded = false;
+                loadSettings();
+            }
         } catch(e) {
             // Until the settings are here the page shows its own defaults,
             // not what the device uses: ask again a few times, and after
@@ -1235,6 +1244,14 @@
         const start = document.getElementById('sleep-start').value;
         const end = document.getElementById('sleep-end').value;
         const msgEl = document.getElementById('sleep-msg');
+        // The request carries all three values, whichever control was used:
+        // from here on all three count as set by the person.
+        const controls = ['sleep-enabled', 'sleep-start', 'sleep-end']
+            .map(id => document.getElementById(id));
+        for (const el of controls) {
+            touched.add(el);
+            lastUse.set(el, ++uses);
+        }
         const asOf = uses;
         let saved = false;
         try {
@@ -1258,10 +1275,7 @@
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
         }
-        if (!saved) {
-            releaseControls(['sleep-enabled', 'sleep-start', 'sleep-end']
-                .map(id => document.getElementById(id)), asOf);
-        }
+        if (!saved) releaseControls(controls, asOf);
     }
 
     async function doFactoryReset() {
