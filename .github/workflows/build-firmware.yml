@@ -19,6 +19,18 @@ on:
 permissions:
   contents: write   # required to attach the .bin to a release
 
+env:
+  # The boards the firmware is built for, as "<board>:<chip>". <board> is the
+  # board's ID (BOARD_ID in esp32/src/board.h) and the name of its PlatformIO
+  # environment; it ends up in the file names abfahrtsmonitor-<board>.bin and
+  # .json, which is what a device of that board asks for. <chip> is what the
+  # image header must say (esp32 or esp32s3).
+  BOARDS: "esp32dev:esp32 matrixportal-s3:esp32s3"
+  # Firmware from before boards were told apart asks for abfahrtsmonitor.json
+  # and abfahrtsmonitor.bin, without a board in the name. Every device that
+  # runs it is this board, so those two names stay as copies of its files.
+  LEGACY_BOARD: esp32dev
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -58,36 +70,63 @@ jobs:
           echo "Stamped firmware version: $VERSION"
 
       - name: Build firmware
-        run: pio run -e esp32dev
+        run: |
+          for entry in $BOARDS; do
+            pio run -e "${entry%%:*}"
+          done
         working-directory: esp32
 
-      - name: Rename firmware binary
-        run: cp esp32/.pio/build/esp32dev/firmware.bin abfahrtsmonitor.bin
+      # A device refuses every image that does not name its own board at a
+      # fixed place (esp32/lib/core/src/core_image.h). An image that lost
+      # that marker, or carries the wrong one, must never be released: no
+      # device could install it, or the wrong ones would.
+      - name: Collect the images and check which board each is for
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for entry in $BOARDS; do
+            board="${entry%%:*}"
+            chip="${entry##*:}"
+            cp "esp32/.pio/build/$board/firmware.bin" "dist/abfahrtsmonitor-$board.bin"
+            python3 esp32/tools/check_image_board.py "dist/abfahrtsmonitor-$board.bin" "$board" "$chip"
+          done
+          ls -l dist
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: abfahrtsmonitor-firmware
-          path: abfahrtsmonitor.bin
+          path: dist/*.bin
           if-no-files-found: error
 
-      # The device reads this file to learn what the newest release is and
-      # what the firmware image must look like (docs/firmware-updates.md).
-      - name: Write release manifest
-        if: github.event_name == 'release'
+      # A device reads the manifest of its board to learn what the newest
+      # release is and what the firmware image must look like
+      # (docs/firmware-updates.md). Written on every run, so that a mistake
+      # in this step shows up before a release is cut; only a release
+      # publishes the result.
+      - name: Write release manifests
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || 'v0.0.0' }}
           NOTES: ${{ github.event.release.body }}
         run: |
-          jq -n \
-            --arg version "${TAG#v}" \
-            --arg tag "$TAG" \
-            --argjson size "$(stat -c%s abfahrtsmonitor.bin)" \
-            --arg sha256 "$(sha256sum abfahrtsmonitor.bin | cut -d' ' -f1)" \
-            --arg notes "${NOTES:0:600}" \
-            '{version: $version, tag: $tag, size: $size, sha256: $sha256, notes: $notes}' \
-            > abfahrtsmonitor.json
-          cat abfahrtsmonitor.json
+          set -euo pipefail
+          for entry in $BOARDS; do
+            board="${entry%%:*}"
+            image="dist/abfahrtsmonitor-$board.bin"
+            jq -n \
+              --arg version "${TAG#v}" \
+              --arg tag "$TAG" \
+              --arg board "$board" \
+              --argjson size "$(stat -c%s "$image")" \
+              --arg sha256 "$(sha256sum "$image" | cut -d' ' -f1)" \
+              --arg notes "${NOTES:0:600}" \
+              '{version: $version, tag: $tag, board: $board, size: $size, sha256: $sha256, notes: $notes}' \
+              > "dist/abfahrtsmonitor-$board.json"
+            cat "dist/abfahrtsmonitor-$board.json"
+          done
+          # The names older firmware asks for (see LEGACY_BOARD above).
+          cp "dist/abfahrtsmonitor-$LEGACY_BOARD.bin" dist/abfahrtsmonitor.bin
+          cp "dist/abfahrtsmonitor-$LEGACY_BOARD.json" dist/abfahrtsmonitor.json
 
       # Signs the image and the manifest when a signing key is configured.
       # A firmware that demands signatures must never be released unsigned:
@@ -121,10 +160,10 @@ jobs:
               exit 1
             fi
           fi
-          for f in abfahrtsmonitor.bin abfahrtsmonitor.json; do
+          for f in dist/*.bin dist/*.json; do
             openssl dgst -sha256 -sign "$KEY_FILE" -out "$f.sig" "$f"
           done
-          ls -l abfahrtsmonitor.*
+          ls -l dist
 
       - name: Upload firmware to release
         if: github.event_name == 'release'
@@ -132,7 +171,6 @@ jobs:
         with:
           fail_on_unmatched_files: false
           files: |
-            abfahrtsmonitor.bin
-            abfahrtsmonitor.json
-            abfahrtsmonitor.bin.sig
-            abfahrtsmonitor.json.sig
+            dist/*.bin
+            dist/*.json
+            dist/*.sig

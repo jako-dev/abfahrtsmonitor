@@ -1,5 +1,8 @@
 #pragma once
 
+// Board-specific settings (pins, panel driver, button, board ID)
+#include "board.h"
+
 // ===== LED Matrix Configuration =====
 // HUB75 128x32 panel (2x 64x32 chained, or 1x 128x32)
 #define PANEL_WIDTH 64
@@ -8,21 +11,7 @@
 #define MATRIX_WIDTH (PANEL_WIDTH * PANELS_NUMBER)  // 128
 #define MATRIX_HEIGHT PANEL_HEIGHT                    // 32
 
-// HUB75 Pin Mapping (ESP32 default)
-#define R1_PIN 25
-#define G1_PIN 26
-#define B1_PIN 27
-#define R2_PIN 14
-#define G2_PIN 12
-#define B2_PIN 13
-#define A_PIN  23
-#define B_PIN  19
-#define C_PIN  5
-#define D_PIN  17
-#define E_PIN  -1  // For 32-row panels, E is not needed
-#define LAT_PIN 4
-#define OE_PIN  15
-#define CLK_PIN 16
+// Which pins the panel is connected to depends on the board: src/board.h.
 
 // ===== WiFi Configuration =====
 #define AP_SSID "Abfahrtsmonitor"
@@ -53,7 +42,7 @@
 #define MAX_STATION_ID_LENGTH 128   // Transitous IDs are long feed-prefixed strings
 #define MAX_STATION_NAME_LENGTH 96
 // Brightness limit (0-255 scale). Two 64x32 P3 panels draw up to 4.8 A at
-// full white and full brightness, 5.3 A with the ESP32 — more than the 5 A
+// full white and full brightness, 5.3 A with the controller — more than the 5 A
 // the DC jack of the reference build is rated for. 230 keeps it below that.
 #define MIN_BRIGHTNESS 5
 #define MAX_BRIGHTNESS 230
@@ -81,12 +70,13 @@
 // Files of the newest release are reachable under a fixed address
 #define FW_LATEST_URL "https://github.com/" GITHUB_OWNER "/" GITHUB_REPO "/releases/latest/download/"
 // Release assets: the firmware image and the manifest that describes it
-// (version, size, checksum). Both are produced by the release workflow.
-#define FW_ASSET_NAME "abfahrtsmonitor.bin"
-#define FW_MANIFEST_NAME "abfahrtsmonitor.json"
+// (version, board, size, checksum). Both are produced by the release
+// workflow, once per board, and a device only ever asks for the pair that
+// carries its own board ID.
+#define FW_ASSET_NAME "abfahrtsmonitor-" BOARD_ID ".bin"
+#define FW_MANIFEST_NAME "abfahrtsmonitor-" BOARD_ID ".json"
 #define FW_MAX_MANIFEST_SIZE 2048
 #define FW_MAX_SIGNATURE_SIZE 80     // DER-encoded ECDSA P-256 is at most 72 bytes
-#define FW_MAX_IMAGE_SIZE 0x1E0000   // size of one app partition (default partition table)
 #define FW_MAX_REDIRECTS 4
 // Sent with every update request so the server operator can tell who is asking
 #define FW_USER_AGENT "Abfahrtsmonitor/" FW_VERSION " (+https://github.com/" GITHUB_OWNER "/" GITHUB_REPO ")"

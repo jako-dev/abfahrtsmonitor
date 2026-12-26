@@ -358,7 +358,7 @@
             </div>
             <hr style="border-color:#2a2a4a;margin:14px 0;">
             <button class="btn" onclick="doFactoryReset()" style="width:100%;background:#e74c3c;color:#fff;">Werksreset</button>
-            <p style="font-size:0.7rem;color:#888;margin-top:6px;text-align:center;">Löscht alle Einstellungen. Alternativ: BOOT-Taste 5 Sekunden halten.</p>
+            <p style="font-size:0.7rem;color:#888;margin-top:6px;text-align:center;">Löscht alle Einstellungen. Alternativ: Taste <span id="reset-button-name">BOOT</span> am Gerät 5 Sekunden halten.</p>
             <div id="reset-msg"></div>
         </div>
 
@@ -368,6 +368,10 @@
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
                 <span style="font-size:0.85rem;color:#888;">Aktuelle Version:</span>
                 <span id="fw-current" style="font-size:0.85rem;font-weight:bold;color:#89b4fa;">...</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                <span style="font-size:0.85rem;color:#888;">Board:</span>
+                <span id="fw-board" style="font-size:0.85rem;color:#ccc;">...</span>
             </div>
             <button class="btn" onclick="checkFirmwareUpdate()" style="width:100%;margin-bottom:12px;">Nach Updates suchen</button>
             <div id="fw-status"></div>
@@ -380,7 +384,7 @@
                 <button class="btn" id="fw-install-btn" onclick="installFirmwareUpdate()" style="width:100%;background:#a6e3a1;color:#1a1a2e;">Update installieren</button>
             </div>
             <hr style="border-color:#2a2a4a;margin:16px 0;">
-            <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Oder manuell eine .bin-Datei hochladen:</p>
+            <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Oder manuell eine .bin-Datei hochladen<span id="fw-file-hint"></span>:</p>
             <input type="file" id="fw-file" accept=".bin" style="font-size:0.8rem;color:#888;margin-bottom:8px;">
             <div id="fw-sig-row" class="hidden">
                 <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Dieses Ger&auml;t nimmt nur signierte Firmware an. Zugeh&ouml;rige .sig-Datei:</p>
@@ -420,6 +424,10 @@
                 text.textContent = 'Nicht verbunden — bitte WLAN einrichten';
             }
             renderStations();
+            // Which button resets the device depends on the board.
+            if (statusData.reset_button) {
+                document.getElementById('reset-button-name').textContent = statusData.reset_button;
+            }
             // Update info panel
             if (statusData.uptime_seconds !== undefined) {
                 const h = Math.floor(statusData.uptime_seconds / 3600);
@@ -1336,13 +1344,22 @@
     loadPreview();
     setInterval(loadPreview, 1500);
 
+    // The release file that fits this device's board, e.g.
+    // "abfahrtsmonitor-esp32dev.bin". The device refuses every other one.
+    let fwFileName = '';
     async function loadFirmwareVersion() {
         try {
             const r = await fetch('/api/firmware/version');
             const data = await r.json();
             document.getElementById('fw-current').textContent = 'v' + data.version;
+            document.getElementById('fw-board').textContent = data.board_name || data.board || 'Unbekannt';
+            fwFileName = data.file || '';
+            if (fwFileName) {
+                document.getElementById('fw-file-hint').textContent = ' (f\u00fcr dieses Board: ' + fwFileName + ')';
+            }
         } catch(e) {
             document.getElementById('fw-current').textContent = 'Unbekannt';
+            document.getElementById('fw-board').textContent = 'Unbekannt';
         }
     }
 
@@ -1361,11 +1378,14 @@
         checksum_mismatch: 'Die Pr\u00fcfsumme stimmt nicht. Die Firmware wurde nicht installiert.',
         download_interrupted: 'Der Download wurde unterbrochen. Die bisherige Firmware l\u00e4uft weiter.',
         not_firmware: 'Die Datei ist keine Firmware f\u00fcr dieses Ger\u00e4t.',
+        wrong_board: 'Diese Firmware ist f\u00fcr ein anderes Board gebaut. Sie wurde nicht installiert.',
         flash_failed: 'Die Firmware konnte nicht gespeichert werden.',
         no_file: 'Es wurde keine Datei \u00fcbertragen.'
     };
     function fwErrorText(code) {
-        return FW_ERRORS[code] || 'Unbekannter Fehler.';
+        let text = FW_ERRORS[code] || 'Unbekannter Fehler.';
+        if (code === 'wrong_board' && fwFileName) text += ' Dieses Ger\u00e4t braucht ' + fwFileName + '.';
+        return text;
     }
     function fwMessage(el, kind, text) {
         el.innerHTML = '';

@@ -11,6 +11,7 @@
 
 #include <unity.h>
 
+#include "core_dimming.h"
 #include "display.h"
 
 using namespace display;
@@ -1362,6 +1363,111 @@ static void test_designs_survive_hostile_input() {
         renderDepartures(none, s, big, 0, odd);
         TEST_ASSERT_TRUE(sameFrame(none, negative));
         TEST_ASSERT_TRUE(inkPixels(negative, style) < inkPixels(f, style));
+    }
+}
+
+// The MatrixPortal S3 build shows a colour in 32 steps per channel and dims
+// the panel by handing the driver darker colours (lib/core/src/
+// core_dimming.h). A design has to survive that: two colours that meet in
+// the picture must still be two colours on the panel, or a text melts into
+// what is behind it.
+struct DimmedEdges {
+    int edges = 0;         // places where two different colours meet in the frame
+    int lost = 0;          // of those: one colour on the panel
+    int lostAtBlackOrWhite = 0;  // of those: with black or white on one side
+};
+static DimmedEdges dimmedEdges(const Frame& f, int brightness) {
+    core::Dimming table;
+    core::dimmingTable((uint8_t)brightness, table);
+    DimmedEdges result;
+    for (int y = 0; y < kHeight; y++) {
+        for (int x = 0; x < kWidth; x++) {
+            for (int direction = 0; direction < 2; direction++) {
+                const int x2 = x + (direction == 0 ? 1 : 0);
+                const int y2 = y + (direction == 1 ? 1 : 0);
+                if (x2 >= kWidth || y2 >= kHeight) continue;
+                const Color a = f.get(x, y);
+                const Color b = f.get(x2, y2);
+                if (a == b) continue;
+                result.edges++;
+                if (core::dimColor(a, table) != core::dimColor(b, table)) continue;
+                result.lost++;
+                if (a == 0x0000 || b == 0x0000 || a == 0xFFFF || b == 0xFFFF) result.lostAtBlackOrWhite++;
+            }
+        }
+    }
+    return result;
+}
+
+static void test_designs_stay_readable_on_a_panel_of_32_steps() {
+    DepartureView scenes[4][4] = {
+        {depAt("S7", "Ahrensfelde", 3, 12, 37, "suburban"), depAt("U7", "Rudow", 8, 12, 42),
+         depAt("M41", "Sonnenallee", 0, 12, 34, "bus"), depAt("S3", "Erkner", 15, 12, 49, "suburban")},
+        {depAt("U2", "Pankow", 0, 12, 34), depAt("S5", "Strausberg Nord", 4, 12, 38, "suburban"),
+         depAt("U8", "Wittenau", 7, 12, 41), depAt("RE1", "Frankfurt (Oder)", 22, 12, 56, "regional")},
+        {depAt("M10", "Warschauer Str.", 1, 12, 35, "tram"), depAt("U1", "Uhlandstr.", 2, 12, 36),
+         depAt("S41", "Ring", 6, 12, 40, "suburban"), depAt("100", "Zoo", 11, 12, 45, "bus")},
+        // The lines whose colours are nearest to the blue backgrounds, the
+        // worst of them in the two rows that every design draws.
+        {depAt("U8", "Wittenau", 7, 12, 41), depAt("U6", "Alt-Mariendorf", 2, 12, 36),
+         depAt("S3", "Erkner", 15, 12, 49, "suburban"), depAt("U9", "Osloer Str.", 9, 12, 43)},
+    };
+    scenes[0][1].delaySeconds = 120;
+    scenes[1][1].delaySeconds = 300;
+    scenes[1][2].cancelled = true;
+    for (auto& rows : scenes) {
+        for (int i = 0; i < 4; i++) rows[i].position = (uint8_t)(i + 1);
+    }
+
+    for (Style style : kAllStyles) {
+        const Settings s = settingsFor(style);
+        for (const auto& rows : scenes) {
+            Frame f;
+            renderDepartures(f, s, rows, 4, clockAt(12, 34));
+            // From a dim room to full brightness. 80 is the brightness a new
+            // device starts with, 230 the most there is.
+            //  - Nothing melts into white or into black, so no text is lost.
+            //  - Two dark colours can become one where the panel has few
+            //    steps left: in mvg and sbahn_berlin the box of a blue line
+            //    takes the colour of the blue around it, the U8 up to a
+            //    brightness of 62. From 63 on, and in every other design
+            //    from 30 on, no two colours that meet become one.
+            const bool boxOnBlue = style == Style::Mvg || style == Style::SbahnBerlin;
+            for (int brightness : {30, 50, 62, 63, 80, 120, 180, 230}) {
+                const DimmedEdges dimmed = dimmedEdges(f, brightness);
+                TEST_ASSERT_TRUE_MESSAGE(dimmed.edges > 500, styleId(style));  // the picture is not empty
+                TEST_ASSERT_EQUAL_INT_MESSAGE(0, dimmed.lostAtBlackOrWhite, styleId(style));
+                if (!boxOnBlue || brightness >= 63) TEST_ASSERT_EQUAL_INT_MESSAGE(0, dimmed.lost, styleId(style));
+            }
+            // At the lowest brightness that can be asked for, a channel has
+            // three steps left, and more boxes go that way. Still nothing
+            // melts into white or into black, and the picture as a whole
+            // holds: in these scenes at most a tenth of the edges are lost.
+            const DimmedEdges darkest = dimmedEdges(f, 1);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(0, darkest.lostAtBlackOrWhite, styleId(style));
+            TEST_ASSERT_TRUE_MESSAGE(darkest.lost * 10 <= darkest.edges, styleId(style));
+        }
+    }
+
+    // The designs with a lit background keep its colour: the blue stays
+    // blue, at every brightness. (Its small parts of red and green must not
+    // be lit as strongly as the blue, which would make it grey.)
+    for (Style style : {Style::Mvg, Style::Db, Style::SbahnBerlin}) {
+        Frame f;
+        renderDepartures(f, settingsFor(style), scenes[0], 4, clockAt(12, 34));
+        const Color ground = f.get(kWidth - 1, kHeight - 1);
+        int filled = 0;
+        for (int y = 0; y < kHeight; y++)
+            for (int x = 0; x < kWidth; x++)
+                if (f.get(x, y) == ground) filled++;
+        TEST_ASSERT_TRUE_MESSAGE(filled > kWidth * kHeight / 2, styleId(style));  // it is the background
+        for (int brightness : {1, 30, 80, 230}) {
+            core::Dimming table;
+            core::dimmingTable((uint8_t)brightness, table);
+            const uint16_t shown = core::dimColor(ground, table);
+            TEST_ASSERT_EQUAL_HEX16_MESSAGE(0, shown & 0xFFE0, styleId(style));  // no red, no green
+            TEST_ASSERT_TRUE_MESSAGE((shown & 0x001F) >= 1, styleId(style));
+        }
     }
 }
 
@@ -2998,6 +3104,7 @@ int main(int, char**) {
     RUN_TEST(test_steady_frame_shows_everything_that_blinks);
     RUN_TEST(test_null_strings_are_empty_strings);
     RUN_TEST(test_designs_survive_hostile_input);
+    RUN_TEST(test_designs_stay_readable_on_a_panel_of_32_steps);
     RUN_TEST(test_message_is_centred);
     RUN_TEST(test_message_takes_up_to_three_lines);
     RUN_TEST(test_message_fits_25_characters_and_cuts_longer_lines);
