@@ -140,12 +140,9 @@ struct Found {
     explicit operator bool() const { return found; }
 };
 
-static Found findText(const Frame& f, const char* text, TextStyle style, int minY = 0,
-                      int maxY = kHeight) {
+static Found findShape(const Frame& f, const Frame& alone, int width, int height, int minY,
+                       int maxY) {
     Found result;
-    Frame alone;
-    const int width = drawText(alone, text, 0, 0, 0xFFFF, style);
-    const int height = textHeight(style);
     if (width <= 0 || width > kWidth) return result;
     for (int y0 = minY; y0 + height <= maxY; y0++) {
         for (int x0 = 0; x0 + width <= kWidth; x0++) {
@@ -181,6 +178,24 @@ static Found findText(const Frame& f, const char* text, TextStyle style, int min
         }
     }
     return result;
+}
+
+static Found findText(const Frame& f, const char* text, TextStyle style, int minY = 0,
+                      int maxY = kHeight) {
+    Frame alone;
+    const int width = drawText(alone, text, 0, 0, 0xFFFF, style);
+    return findShape(f, alone, width, textHeight(style), minY, maxY);
+}
+
+// A clock time the way `db` writes it in its white box: an LED more on each
+// side of the colon than the font leaves. `x` is where the hours start.
+static Found findBoxedTime(const Frame& f, const char* hours, const char* minutes, int minY = 0,
+                           int maxY = kHeight) {
+    Frame alone;
+    int width = drawText(alone, hours, 0, 0, 0xFFFF, kWide) + 2;
+    width += drawText(alone, ":", width, 0, 0xFFFF, kWide) + 2;
+    width += drawText(alone, minutes, width, 0, 0xFFFF, kWide);
+    return findShape(f, alone, width, textHeight(kWide), minY, maxY);
 }
 
 // The same, for a text that has to be there.
@@ -2001,7 +2016,8 @@ static void test_schwebebahn_design() {
     const Found unit = findText(f, "min", kWide, 0, 16);
     TEST_ASSERT_TRUE(unit);
     TEST_ASSERT_EQUAL_INT(97, unit.x + textWidth("min", kWide));
-    TEST_ASSERT_EQUAL_INT(97 - textWidth("min", kWide) - 2,
+    // Three dark LEDs before the unit: "3 min", as the original spaces it.
+    TEST_ASSERT_EQUAL_INT(97 - textWidth("min", kWide) - 3,
                           findText(f, "3", kWide, 0, 16).x + textWidth("3", kWide));
     TEST_ASSERT_TRUE(findText(f, "sofort", kWide, 16, 32));
     TEST_ASSERT_EQUAL_INT(0, mustFind(f, "60", kWide, 0, 16).x);
@@ -2206,6 +2222,30 @@ static void test_kvb_design() {
         TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 31));
     }
 
+    // The destinations stand in one column, also on the row that is leaving:
+    // its wider outline does not push a line of three characters' destination
+    // away, and a longer line's by one LED only.
+    for (const char* name : {"1", "18", "M41", "SB40"}) {
+        const DepartureView leaving[1] = {dep(name, "Bensberg", 0, "tram")};
+        const DepartureView coming[1] = {dep(name, "Bensberg", 1, "tram")};
+        Frame a, b;
+        renderDepartures(a, s, leaving, 1, kIdle);
+        renderDepartures(b, s, coming, 1, kIdle);
+        const int moved = mustFind(a, "Bensberg", kWide, 0, 10).x - mustFind(b, "Bensberg", kWide, 0, 10).x;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(textWidth(name, kNarrow) > textWidth("000", kNarrow) ? 1 : 0, moved,
+                                      name);
+        // Two light LEDs, at least, between the outline and the destination.
+        const int start = mustFind(a, "Bensberg", kWide, 0, 10).x;
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(light, a.get(start - 1, 4), name);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(light, a.get(start - 2, 4), name);
+        if (textWidth(name, kNarrow) >= textWidth("000", kNarrow)) {
+            TEST_ASSERT_EQUAL_HEX16_MESSAGE(kBlack, a.get(start - 3, 4), name);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(22, mustFind(f, "Thielenbruch", kWide, 0, 10).x);
+    TEST_ASSERT_EQUAL_INT(22, mustFind(f, "Niehl", kWide, 10, 20).x);
+    TEST_ASSERT_EQUAL_INT(22, mustFind(f, "Ubierring", kWide, 20, 30).x);
+
     // The stripes are there with fewer departures too, the first under a
     // row that is not leaving: the panel keeps its look.
     Frame one;
@@ -2288,6 +2328,17 @@ static void test_mvg_design() {
     const int threeChars = 1 + textWidth("000", kNarrow) + 4 + 3;
     TEST_ASSERT_EQUAL_INT(twoChars, mustFind(f, "Moosach", kWide).x);
     TEST_ASSERT_EQUAL_INT(twoChars, mustFind(f, "Garching", kWide).x);
+    // Never narrower than two characters: lines of one character get the
+    // same box, the digit in its middle.
+    const DepartureView single[2] = {dep("1", "Garching", 7), dep("7", "Giesing", 9)};
+    Frame ones;
+    renderDepartures(ones, s, single, 2, kIdle);
+    TEST_ASSERT_EQUAL_INT(twoChars, mustFind(ones, "Garching", kWide).x);
+    TEST_ASSERT_EQUAL_INT(twoChars, mustFind(ones, "Giesing", kWide).x);
+    const Found digit = mustFind(ones, "7", kNarrow, 20, 32);
+    const int before = digit.x - 1;
+    const int after = (twoChars - 3) - (digit.x + textWidth("7", kNarrow));
+    TEST_ASSERT_TRUE(before > 0 && after > 0 && abs(before - after) <= 1);
     const DepartureView mixed[2] = {dep("U6", "Garching", 7), dep("150", "Giesing", 9, "bus")};
     renderDepartures(light, s, mixed, 2, kIdle);
     TEST_ASSERT_EQUAL_INT(threeChars, mustFind(light, "Garching", kWide).x);
@@ -2515,6 +2566,10 @@ static void test_vgf_design() {
     const DepartureView eszett[1] = {dep("U7", "Hausen Straße", 12)};
     renderDepartures(a, s, eszett, 1, kIdle);
     TEST_ASSERT_TRUE(findText(a, "HAUSEN STRASSE", kWide, 9, 20));
+    // Also as the last letter of a name.
+    const DepartureView last[1] = {dep("U7", "Am Gruß", 12)};
+    renderDepartures(a, s, last, 1, kIdle);
+    TEST_ASSERT_TRUE(findText(a, "AM GRUSS", kWide, 9, 20));
 
     DepartureView gone[2] = {dep("U4", "Enkheim", -1), dep("U5", "Preungesheim", 3)};
     gone[1].cancelled = true;
@@ -2571,8 +2626,11 @@ static void test_db_design() {
     DepartureView late[1] = {depAt("ICE 578", "Leipzig Hbf", 17, 19, 20, "express")};
     late[0].delaySeconds = 5 * 60;
     renderDepartures(f, s, late, 1, clockAt(19, 3));
-    const Found expected = findText(f, "19:20", kWide, 0, 9);
+    // In the box the colon stands free, two light LEDs either side: dark on
+    // light it would run into the digits beside it.
+    const Found expected = findBoxedTime(f, "19", "20", 0, 9);
     const Found planned = findText(f, "19:15", kWide, 0, 9);
+    TEST_ASSERT_FALSE(findText(f, "19:20", kWide, 0, 9));
     TEST_ASSERT_TRUE(expected);
     TEST_ASSERT_TRUE(planned);
     TEST_ASSERT_EQUAL_HEX16(navy, expected.ink);
@@ -2593,19 +2651,26 @@ static void test_db_design() {
     DepartureView night[1] = {depAt("ICE 578", "Leipzig Hbf", 9, 0, 5, "express")};
     night[0].delaySeconds = 10 * 60 + 59;
     renderDepartures(f, s, night, 1, clockAt(23, 56));
-    TEST_ASSERT_EQUAL_HEX16(navy, findText(f, "00:05", kWide, 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "00", "05", 0, 9).ink);
     TEST_ASSERT_EQUAL_HEX16(white, findText(f, "23:54", kWide, 0, 9).ink);
     night[0].second = 59;  // 00:05:59 less 10:59 is 23:55:00
     renderDepartures(f, s, night, 1, clockAt(23, 56));
-    TEST_ASSERT_EQUAL_HEX16(navy, findText(f, "00:05", kWide, 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "00", "05", 0, 9).ink);
     TEST_ASSERT_EQUAL_HEX16(white, findText(f, "23:55", kWide, 0, 9).ink);
     // The seconds of the expected time are not lost on the way: 12:05:00
     // with 100 seconds of delay was planned for 12:03:20.
     DepartureView odd[1] = {depAt("ICE 578", "Leipzig Hbf", 9, 12, 5, "express")};
     odd[0].delaySeconds = 100;
     renderDepartures(f, s, odd, 1, clockAt(11, 56));
-    TEST_ASSERT_EQUAL_HEX16(navy, findText(f, "12:05", kWide, 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "12", "05", 0, 9).ink);
     TEST_ASSERT_EQUAL_HEX16(white, findText(f, "12:03", kWide, 0, 9).ink);
+
+    // A minute late is late: the box is there from sixty seconds on.
+    DepartureView minute[1] = {depAt("ICE 578", "Leipzig Hbf", 17, 19, 20, "express")};
+    minute[0].delaySeconds = 60;
+    renderDepartures(f, s, minute, 1, clockAt(19, 3));
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "19", "20", 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, mustFind(f, "19:19", kWide, 0, 9).ink);
 
     // Under a minute late, or early: no box.
     for (int delay : {59, 0, -45, -600}) {

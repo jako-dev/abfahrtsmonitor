@@ -534,7 +534,7 @@ replaced:
 - The date of `bogestra` has a four-digit year, as on the original, where
   that fits beside any clock time. Otherwise the year is written with two
   digits, and a long weekday is shortened (`Do, 31.12.26`).
-- `hochbahn` and `vgf` write everything in capitals, with `SS` for `ß`.
+- `vgf` writes everything in capitals, `hochbahn` only the destination of the first train; both write `SS` for `ß` there.
 - Without the time from the internet the device fetches no departures, and
   every design shows `Warte auf Daten...`, also those with a clock.
 - The line colours of `mvg` are München's for U1 to U8, and every other line
@@ -858,7 +858,7 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
 | No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
 | Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
-| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; `kvb` and `mvg` draw the line's name in that font too. Every other design shows lower case and umlauts, `vgf` and `hochbahn` in capitals as on their originals. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
+| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; `kvb` and `mvg` draw the line's name in that font too. Every other design shows lower case and umlauts, except that `vgf`, and `hochbahn` for the first train's destination, use capitals as on their originals. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
 | Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
 | A station is marked *Andere Datenquelle* | It was saved with another data source and is not shown. Click *Stationen übertragen*, or search for it again |
 | A station is marked *Kennung veraltet* | Transitous renamed the dataset the station's ID came from. The display keeps working by the station's position; *Stationen übertragen* fetches the new ID |

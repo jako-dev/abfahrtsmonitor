@@ -14,6 +14,7 @@
 // mark for old data.
 
 #include <stdio.h>
+#include <string.h>
 
 #include "display_internal.h"
 
@@ -322,7 +323,7 @@ void drawSchwebebahn(const Scene& scene) {
         const DepartureView& d = scene.rows[i];
         if (hidden(scene, d)) continue;
         const int rowY = kSchwebebahnRowY[i];
-        const int timeX = drawMinutes(frame, d, right, rowY, orange, "sofort", "min", 2);
+        const int timeX = drawMinutes(frame, d, right, rowY, orange, "sofort", "min", 3);
         // "fällt aus" is wide and the rows are short: a line of nine
         // characters is cut before it runs into the words.
         if (showLine) {
@@ -382,7 +383,8 @@ void drawKvb(const Scene& scene) {
 
         // The line, centred in its box. On the light row the box is only an
         // outline, a column wider either side so that it keeps clear of the
-        // letters.
+        // letters. The destination then starts an LED closer to it, so that
+        // it stays in the column of the other rows.
         const int lineWidth = minOf(textWidth(d.line, kNarrow), kKvbMaxLineWidth);
         const int boxWidth = maxOf(lineWidth + (now ? 6 : 4), kKvbBoxWidth);
         frame.fillRect(0, y, boxWidth, kKvbBoxHeight, now ? kBlack : box);
@@ -396,7 +398,8 @@ void drawKvb(const Scene& scene) {
                        kNarrow);
 
         const int timeX = drawMinutes(frame, d, kWidth - 1, y + 1, text, "Sofort", "Min", 3);
-        drawDestination(frame, d.direction, boxWidth + 3, timeX - 3, y + 1, text);
+        const int destX = boxWidth + (now && boxWidth > kKvbBoxWidth ? 2 : 3);
+        drawDestination(frame, d.direction, destX, timeX - 3, y + 1, text);
     }
 }
 
@@ -608,10 +611,26 @@ void formatTimeBefore(char* out, size_t size, const DepartureView& d, long long 
 // Text in a white box that ends left of `right`: dark on light, the way the
 // screens mark what has changed. `y` is the top of the text; the box is one
 // LED higher and lower. Returns the x where the box starts.
+//
+// A clock time gets an LED more on each side of its colon: dark on light,
+// the two dots would otherwise run into the digits beside them.
 int drawDbBox(Frame& frame, const char* text, int right, int y, Color white, Color ground) {
-    const int width = textWidth(text, kWide) + 4;
+    const char* colon = strchr(text, ':');
+    const int width = textWidth(text, kWide) + (colon ? 2 : 0) + 4;
     frame.fillRect(right - width, y - 1, width, kGlyphHeight + 2, white);
-    drawText(frame, text, right - width + 2, y, ground, kWide);
+    int x = right - width + 2;
+    if (!colon) {
+        drawText(frame, text, x, y, ground, kWide);
+        return right - width;
+    }
+    char hours[8];
+    size_t n = (size_t)(colon - text);
+    if (n > sizeof(hours) - 1) n = sizeof(hours) - 1;
+    memcpy(hours, text, n);
+    hours[n] = '\0';
+    x += drawText(frame, hours, x, y, ground, kWide) + 2;
+    x += drawText(frame, ":", x, y, ground, kWide) + 2;
+    drawText(frame, colon + 1, x, y, ground, kWide);
     return right - width;
 }
 
