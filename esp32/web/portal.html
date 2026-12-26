@@ -46,6 +46,7 @@
             margin-bottom: 12px;
         }
         input:focus { border-color: #89b4fa; }
+        select:disabled, input:disabled { opacity: 0.5; cursor: default; }
         button, .btn {
             padding: 10px 18px; border: none; border-radius: 8px;
             font-size: 0.9rem; cursor: pointer;
@@ -280,19 +281,19 @@
         <div class="card">
             <h2>Nachtmodus</h2>
             <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
-                <input type="checkbox" id="sleep-enabled" onchange="saveSleepSettings()" style="width:18px;height:18px;accent-color:#ffcc00;">
+                <input type="checkbox" id="sleep-enabled" disabled onchange="saveSleepSettings()" style="width:18px;height:18px;accent-color:#ffcc00;">
                 <span style="font-size:0.9rem;">Nachtmodus aktiviert</span>
             </label>
             <div id="sleep-times" style="display:flex;gap:12px;align-items:center;margin-bottom:12px;">
                 <div style="flex:1;">
                     <label for="sleep-start" style="font-size:0.8rem;color:#888;">Von</label>
-                    <select id="sleep-start" onchange="saveSleepSettings()" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;">
+                    <select id="sleep-start" disabled onchange="saveSleepSettings()" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;">
                     </select>
                 </div>
                 <span style="color:#888;margin-top:16px;">—</span>
                 <div style="flex:1;">
                     <label for="sleep-end" style="font-size:0.8rem;color:#888;">Bis</label>
-                    <select id="sleep-end" onchange="saveSleepSettings()" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;">
+                    <select id="sleep-end" disabled onchange="saveSleepSettings()" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;">
                     </select>
                 </div>
             </div>
@@ -1150,6 +1151,12 @@
             fill('sleep-enabled', el => el.checked = !!data.sleep_enabled);
             if (data.sleep_start !== undefined) fill('sleep-start', el => el.value = data.sleep_start);
             if (data.sleep_end !== undefined) fill('sleep-end', el => el.value = data.sleep_end);
+            // One night mode request carries all three values. Until the
+            // device's values are in the controls, using one of them would
+            // send the page's defaults for the other two, so they stay locked.
+            for (const id of ['sleep-enabled', 'sleep-start', 'sleep-end']) {
+                document.getElementById(id).disabled = false;
+            }
             // Transport filters
             document.querySelectorAll('.filter-toggle[data-filter]').forEach(label => {
                 const key = 'filter_' + label.dataset.filter;
