@@ -35,12 +35,16 @@
 // mDNS name: the portal is reachable as http://<DEVICE_HOSTNAME>.local/
 #define DEVICE_HOSTNAME "abfahrtsmonitor"
 
-// ===== BVG API =====
-// Default API host (can be changed at runtime)
-#define BVG_API_HOST_DEFAULT "v6.bvg.transport.rest"
+// ===== Departure data =====
+// The services the board can ask — BVG, VBB, Transitous, and a server of
+// your own if the build names one — and how often each is polled are listed
+// in lib/transit. This is the one a fresh device starts with; it can be
+// changed at runtime. Override with -D TRANSIT_DEFAULT_HOST='"…"'.
+#ifndef TRANSIT_DEFAULT_HOST
+#define TRANSIT_DEFAULT_HOST "v6.bvg.transport.rest"
+#endif
 #define BVG_DEPARTURE_DURATION 30  // minutes to look ahead
 #define BVG_MAX_DEPARTURES 30
-#define BVG_REFRESH_INTERVAL 30000  // ms between API calls
 
 // ===== Display Settings =====
 #define SCROLL_SPEED 50           // ms between two redraws of the display
@@ -86,3 +90,17 @@
 #define FW_MAX_REDIRECTS 4
 // Sent with every update request so the server operator can tell who is asking
 #define FW_USER_AGENT "Abfahrtsmonitor/" FW_VERSION " (+https://github.com/" GITHUB_OWNER "/" GITHUB_REPO ")"
+// Sent with every request to a departure service: what is asking, which
+// version, and where its maintainers can be reached. Transitous requires this
+// of every client (https://transitous.org/api/); the other services get the
+// same, so their operators can tell who is calling as well. A build that
+// talks to its own server can say something else: -D TRANSIT_USER_AGENT='"…"'.
+#ifndef TRANSIT_USER_AGENT
+#define TRANSIT_USER_AGENT FW_USER_AGENT
+#endif
+// Check the departure services' certificates (1) or accept any (0). Leave it
+// on; the switch exists so that a board that cannot complete the check can
+// still be brought up while the cause is found (the serial log names it).
+#ifndef TRANSIT_VERIFY_TLS
+#define TRANSIT_VERIFY_TLS 1
+#endif

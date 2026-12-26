@@ -1,5 +1,7 @@
 #include "display_text.h"
 
+#include "core_text.h"
+
 namespace display {
 
 namespace {
@@ -192,18 +194,10 @@ static_assert(sizeof(kUmlautBase) - 1 == (size_t)kUmlautCount, "one base letter 
 // A blank in the wide font: narrower than a letter, as in any proportional font.
 const int kWideSpace = 3;
 
-// Base letters for U+00C0..U+00FF and U+0100..U+017F, so names from all over
-// Europe stay readable in fonts without accents.
-const char kLatin1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
-const char kLatinExtA[] =
-    "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOo"
-    "RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
-static_assert(sizeof(kLatin1) - 1 == 64, "one entry per code point of U+00C0..U+00FF");
-static_assert(sizeof(kLatinExtA) - 1 == 128, "one entry per code point of U+0100..U+017F");
-
 inline bool isContinuation(char c) { return ((uint8_t)c & 0xC0) == 0x80; }
 
 Glyph foldCodePoint(uint32_t cp) {
+    // The letters the wide font has a glyph of its own for.
     switch (cp) {
         case 0x00C4: return kGlyphAe;
         case 0x00D6: return kGlyphOe;
@@ -212,16 +206,12 @@ Glyph foldCodePoint(uint32_t cp) {
         case 0x00F6: return kGlyphOeSmall;
         case 0x00FC: return kGlyphUeSmall;
         case 0x00DF: return kGlyphEszett;
-        case 0x00A0: return ' ';               // no-break space
-        case 0x2010: case 0x2011: case 0x2012:
-        case 0x2013: case 0x2014: return '-';  // hyphens and dashes
-        case 0x2018: case 0x2019: return '\''; // typographic apostrophes
-        case 0x201C: case 0x201D: case 0x201E: return '"';
         default: break;
     }
-    if (cp >= 0x00C0 && cp <= 0x00FF) return (Glyph)kLatin1[cp - 0x00C0];
-    if (cp >= 0x0100 && cp <= 0x017F) return (Glyph)kLatinExtA[cp - 0x0100];
-    return '?';
+    // Everything else as its nearest ASCII character: accented letters lose
+    // the accent, typographic dashes and quotes become plain ones, so names
+    // from all over Europe stay readable. '?' for what has no stand-in.
+    return (Glyph)(uint8_t)core::foldToAscii(cp);
 }
 
 inline int scaleOf(TextStyle style) { return style.scale == 2 ? 2 : 1; }

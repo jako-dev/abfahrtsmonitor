@@ -144,6 +144,10 @@ static void test_glyphs_fold_other_accents() {
     TEST_ASSERT_EQUAL_UINT8('z', glyphOf("ž"));   // U+017E
     TEST_ASSERT_EQUAL_UINT8('-', glyphOf("–"));   // en dash, three bytes
     TEST_ASSERT_EQUAL_UINT8('\'', glyphOf("’"));
+    // The folding is the one of lib/core, so what it knows beyond the two
+    // Latin blocks comes along.
+    TEST_ASSERT_EQUAL_UINT8('s', glyphOf("ș"));   // U+0219, Romanian
+    TEST_ASSERT_EQUAL_UINT8('"', glyphOf("«"));
     TEST_ASSERT_EQUAL_UINT8('?', glyphOf("€"));
     TEST_ASSERT_EQUAL_UINT8('?', glyphOf("\xF0\x9F\x9A\x87"));  // an emoji, four bytes
 }

@@ -28,6 +28,8 @@ HERE = Path(__file__).resolve().parent
 ESP32 = HERE.parent.parent
 REPO = ESP32.parent
 LIB = ESP32 / "lib" / "display" / "src"
+# What lib/display uses of lib/core: the folding of accented letters.
+CORE = ESP32 / "lib" / "core" / "src"
 
 SCALE = 8          # picture pixels per LED
 DOT = 0.82         # diameter of a lit LED, as a share of the pitch
@@ -53,9 +55,11 @@ def build(workdir: Path) -> Path:
     if not compiler:
         sys.exit("No C++ compiler found (g++, clang++ or c++).")
     binary = workdir / "preview"
-    sources = [str(HERE / "preview.cpp")] + sorted(str(p) for p in LIB.glob("*.cpp"))
+    sources = [str(HERE / "preview.cpp"), str(CORE / "core_text.cpp")]
+    sources += sorted(str(p) for p in LIB.glob("*.cpp"))
     subprocess.run(
-        [compiler, "-std=gnu++17", "-Wall", "-Wextra", "-O1", "-I", str(LIB), "-o", str(binary)]
+        [compiler, "-std=gnu++17", "-Wall", "-Wextra", "-O1", "-I", str(LIB), "-I", str(CORE),
+         "-o", str(binary)]
         + sources,
         check=True,
     )

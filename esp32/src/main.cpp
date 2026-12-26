@@ -5,7 +5,7 @@
  * - HUB75 LED Matrix (128x32) via DMA
  * - WiFi captive portal for initial setup
  * - Web interface for station configuration
- * - Real-time BVG departure data
+ * - Real-time departure data from BVG, VBB or Transitous (see lib/transit)
  */
 
 #include <Arduino.h>
@@ -25,6 +25,9 @@
 #include <mbedtls/sha256.h>
 #include <memory>
 
+#include <functional>
+#include <string>
+
 #include "config.h"
 #include "core_http.h"
 #include "core_manifest.h"
@@ -33,6 +36,7 @@
 #include "display.h"
 #include "fw_verify.h"
 #include "update_key.h"
+#include "transit.h"
 #include "web_portal.h"
 
 // ===== Globals =====
@@ -49,16 +53,24 @@ struct Station {
     String id;
     String name;
     int walkTime;  // Minutes to walk to this station
+    // Where the stop is, NAN if unknown (stations saved before positions were
+    // stored). An ID only means something to the source it came from; the
+    // position is what lets the same stop be found again on another one.
+    float lat = NAN;
+    float lon = NAN;
+    // Not persisted: the active source answered "no such stop" for this ID,
+    // and the board is being fetched by position instead. See fetchDepartures().
+    bool idStale = false;
 };
 
 struct Departure {
     String lineName;
     String direction;
     String product;
-    int minutesUntil;   // at the time of the fetch; -1 = unknown
-    time_t when;        // departure as Unix time, 0 = unknown
+    int minutesUntil;   // brought up to date once a second, see showBoard()
     int delaySeconds;
     bool cancelled;
+    time_t when = 0;  // Unix time of the departure; minutesUntil is derived from it
 };
 
 Station stations[MAX_STATIONS];
@@ -100,8 +112,6 @@ static_assert(display::kWidth == MATRIX_WIDTH && display::kHeight == MATRIX_HEIG
 
 // Design, colour and options, chosen in the portal's "Design" card.
 display::Settings displaySettings;
-// A vehicle stays on the display this long after its departure time.
-#define DEPARTED_GRACE_SECONDS 60
 // presentFrame() writes only the pixels that changed. Every so often it
 // writes all of them, so that panel and `shownFrame` cannot drift apart for
 // longer than this, whatever the cause.
@@ -113,20 +123,17 @@ display::Settings displaySettings;
 // one piece).
 #define SCREEN_MIN_FREE_BLOCK 32768
 
-// API provider
-String apiHost = BVG_API_HOST_DEFAULT;
+// Departure source. Which services exist and how each one is spoken to lives
+// in lib/transit; this file owns the sockets. `apiHost` is the stored setting,
+// `activeProvider` the table row it resolves to. The rows are constants and
+// the pointer is swapped in a single write, so loop() can read it while a web
+// handler changes it.
+String apiHost = TRANSIT_DEFAULT_HOST;
+const transit::Provider* activeProvider = &transit::defaultProvider();
 
 // Transport type filters — mirrors the web app's filter set so the ESP32
 // board and the browser show the same lines when both are configured.
-struct TransportFilters {
-    bool suburban = true;
-    bool subway = true;
-    bool tram = true;
-    bool bus = true;
-    bool ferry = true;
-    bool express = true;
-    bool regional = true;
-};
+using TransportFilters = transit::Filters;
 TransportFilters filters;
 
 // ===== Config Page Authentication =====
@@ -138,19 +145,6 @@ TransportFilters filters;
 #define AUTH_MAX_PASSWORD_LENGTH 64
 bool authEnabled = false;
 String authPassword = "";
-
-// Appends the filter query params shared by every departures request.
-String filterQueryParams() {
-    String q;
-    q += "&suburban=" + String(filters.suburban ? "true" : "false");
-    q += "&subway="   + String(filters.subway   ? "true" : "false");
-    q += "&tram="     + String(filters.tram     ? "true" : "false");
-    q += "&bus="      + String(filters.bus      ? "true" : "false");
-    q += "&ferry="    + String(filters.ferry    ? "true" : "false");
-    q += "&express="  + String(filters.express  ? "true" : "false");
-    q += "&regional=" + String(filters.regional ? "true" : "false");
-    return q;
-}
 
 // Stale data tracking
 unsigned long lastSuccessfulFetch = 0;  // millis() of last successful API response
@@ -165,7 +159,7 @@ unsigned long lastSuccessfulFetch = 0;  // millis() of last successful API respo
 // stack and must never block: an HTTPS request there stalls every other
 // connection for the duration of the TLS handshake and can overflow the stack.
 // Handlers therefore queue the work and loop() carries it out.
-enum JobType { JOB_NONE, JOB_STATION_SEARCH, JOB_FIRMWARE_CHECK, JOB_FIRMWARE_UPDATE };
+enum JobType { JOB_NONE, JOB_STATION_SEARCH, JOB_FIRMWARE_CHECK, JOB_FIRMWARE_UPDATE, JOB_STATION_REMAP };
 JobType jobType = JOB_NONE;
 String jobParam;
 String jobResult;
@@ -173,6 +167,22 @@ int jobHttpCode = 0;
 bool jobFinished = false;
 unsigned long jobFinishedAt = 0;
 #define JOB_RESULT_TTL 60000  // ms a finished result is kept if nobody polls
+
+// What JOB_STATION_REMAP found for one saved station: its counterpart on the
+// active source, if there is one. loop() fills these in; the /api/job handler
+// applies them, so the station list is only ever written on the web task.
+struct RemapProposal {
+    enum Outcome { FAILED, UNMATCHED, MATCHED };
+    String fromId;   // the station this is for, by the ID it was saved under
+    String id;       // the counterpart
+    String name;
+    float lat = NAN;
+    float lon = NAN;
+    Outcome outcome = FAILED;
+};
+RemapProposal remapProposals[MAX_STATIONS];
+int remapProposalCount = 0;
+const transit::Provider* remapProvider = nullptr;  // the source they were looked up on
 
 // Reboots are also deferred, so the HTTP response is actually flushed first.
 unsigned long pendingRebootAt = 0;
@@ -219,8 +229,8 @@ void superviseUpdate();
 bool timeIsValid();
 void syncNTP();
 void fetchDepartures();
-void parseDeparturesAppend(Stream& stream);
-void sortDepartures();
+void refreshBoard();
+void selectProvider(const String& host);
 void presentFrame();
 void renderDisplay(bool steady = false);
 void showSteadyFrame();
@@ -229,14 +239,16 @@ void renderTextCentered(const char* text, uint16_t color);
 void loadSettings();
 void saveSettings();
 void factoryReset();
-String urlEncode(const String& str);
 void processPendingJob();
 void runStationSearch();
+void runStationRemap();
+String applyStationRemap();
 void runFirmwareCheck();
 void runFirmwareUpdate();
 bool checkAuth(AsyncWebServerRequest* request);
 bool guardWrite(AsyncWebServerRequest* request);
 String portalUrl();
+float formCoordinate(AsyncWebServerRequest* request, const char* name);
 
 // ===== Setup =====
 void setup() {
@@ -398,13 +410,27 @@ void loop() {
         return;
     }
 
-    // Fetch departures periodically
-    if (now - lastFetchTime >= BVG_REFRESH_INTERVAL || lastFetchTime == 0) {
+    // Fetch departures periodically. How often depends on the source: the
+    // interval is part of its entry in lib/transit.
+    if (now - lastFetchTime >= activeProvider->refreshMs || lastFetchTime == 0) {
+        // Stamped before the round, not after it. A handler asks for a
+        // refresh by zeroing this, and a round takes seconds: stamped
+        // afterwards, a request made meanwhile would be overwritten, and the
+        // round, working on what it read at its start, would not have seen
+        // the change either.
+        lastFetchTime = now;
         if (WiFi.status() == WL_CONNECTED && ntpSynced) {
             showSteadyFrame();
             fetchDepartures();
         }
-        lastFetchTime = now;
+    }
+
+    // Between two fetches the board runs on its own clock: minutes count
+    // down, and what has left makes room for what was fetched behind it.
+    static unsigned long lastMinuteRefresh = 0;
+    if (now - lastMinuteRefresh >= 1000) {
+        refreshBoard();
+        lastMinuteRefresh = now;
     }
 
     // Redraw: countdown, scrolling and blinking
@@ -658,6 +684,19 @@ bool boundedParam(AsyncWebServerRequest* request, const char* name, size_t maxLe
     return out.length() > 0 && out.length() <= maxLength;
 }
 
+// A latitude or longitude from a form field; NAN if it is absent or is not
+// a number. (String::toFloat() would turn "" and "abc" into 0.0, which is a
+// perfectly valid coordinate off the coast of Ghana.)
+float formCoordinate(AsyncWebServerRequest* request, const char* name) {
+    if (!request->hasParam(name, true)) return NAN;
+    const String& text = request->getParam(name, true)->value();
+    if (text.length() == 0) return NAN;
+    char* end = nullptr;
+    const float value = strtof(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') return NAN;
+    return value;
+}
+
 // ===== Web Server =====
 void setupWebServer() {
     // Serve the configuration page
@@ -712,6 +751,12 @@ void setupWebServer() {
             st["id"] = stations[i].id;
             st["name"] = stations[i].name;
             st["walk_time"] = stations[i].walkTime;
+            // false: saved under another source, so the active one cannot
+            // load it. The page offers to carry such stations over.
+            st["native"] = transit::idFitsDialect(stations[i].id.c_str(), activeProvider->dialect);
+            // true: the source no longer knows this ID (its dataset was
+            // replaced) and the board is being fetched by position instead.
+            st["stale"] = stations[i].idStale;
         }
 
         String response;
@@ -787,7 +832,7 @@ void setupWebServer() {
         request->send(200, "application/json", response);
     });
 
-    // API: Search BVG stations (proxied so the browser doesn't need CORS).
+    // API: Search stations on the active source (proxied so the browser doesn't need CORS).
     // The actual HTTPS call happens in loop(); the client polls /api/job.
     server.on("/api/stations/search", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!checkAuth(request)) return;
@@ -815,6 +860,12 @@ void setupWebServer() {
     server.on("/api/job", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!checkAuth(request)) return;
         if (jobFinished) {
+            // The outcome of a station remap is applied here rather than in
+            // loop(): every other change to the station list happens on this
+            // task, so they cannot interleave.
+            if (jobType == JOB_STATION_REMAP && jobHttpCode == 200) {
+                jobResult = applyStationRemap();
+            }
             String body = "{\"status\":\"done\",\"code\":" + String(jobHttpCode) + ",\"data\":" +
                           (jobResult.length() ? jobResult : "null") + "}";
             request->send(200, "application/json", body);
@@ -832,7 +883,10 @@ void setupWebServer() {
     });
 
     // API: Add station
-    server.on("/api/stations", HTTP_POST, [](AsyncWebServerRequest* request) {
+    // Matched exactly. A plain "/api/stations" also claims every path below
+    // it, and being registered first it answered the POSTs meant for
+    // /api/stations/remove, /walktime and /remap with "Missing id or name".
+    server.on(AsyncURIMatcher::exact("/api/stations"), HTTP_POST, [](AsyncWebServerRequest* request) {
         if (!guardWrite(request)) return;
         if (request->hasParam("id", true) && request->hasParam("name", true)) {
             if (stationCount >= MAX_STATIONS) {
@@ -843,6 +897,12 @@ void setupWebServer() {
             if (!boundedParam(request, "id", MAX_STATION_ID_LENGTH, id) ||
                 !boundedParam(request, "name", MAX_STATION_NAME_LENGTH, name)) {
                 request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Invalid id or name\"}");
+                return;
+            }
+            // A search result of another source (the source was changed
+            // while the list was on screen) would be saved and never shown.
+            if (!transit::idFitsDialect(id.c_str(), activeProvider->dialect)) {
+                request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Wrong source\"}");
                 return;
             }
             // Check for duplicate
@@ -859,6 +919,14 @@ void setupWebServer() {
                 stations[stationCount].walkTime =
                     constrain((int)request->getParam("walk_time", true)->value().toInt(), 0, MAX_WALK_TIME);
             }
+            // The search result's position, when the page sends it. Both or
+            // neither: half a coordinate is no position.
+            float lat = formCoordinate(request, "lat");
+            float lon = formCoordinate(request, "lon");
+            if (!transit::hasPosition(lat, lon)) lat = lon = NAN;
+            stations[stationCount].lat = lat;
+            stations[stationCount].lon = lon;
+            stations[stationCount].idStale = false;
             stationCount++;
             saveSettings();
             lastFetchTime = 0; // Trigger immediate refresh
@@ -884,6 +952,7 @@ void setupWebServer() {
                 stationCount--;
                 if (activeStationIdx >= stationCount) activeStationIdx = 0;
                 saveSettings();
+                lastFetchTime = 0; // its departures leave the board with the next round
                 request->send(200, "application/json", "{\"ok\":true}");
             } else {
                 request->send(404, "application/json", "{\"ok\":false,\"msg\":\"Not found\"}");
@@ -915,6 +984,30 @@ void setupWebServer() {
         }
     });
 
+    // API: Carry the saved stations over to the active source.
+    // Station IDs belong to the source they came from, so after a change of
+    // source the saved ones resolve to nothing. This looks each of them up
+    // again by name — confirmed by position where one is on record — and
+    // gives it the new source's ID. A station without a counterpart is kept
+    // as it is; nothing is ever dropped. Runs in loop(), polled via /api/job.
+    server.on("/api/stations/remap", HTTP_POST, [](AsyncWebServerRequest* request) {
+        if (!guardWrite(request)) return;
+        if (WiFi.status() != WL_CONNECTED) {
+            request->send(503, "application/json", "{\"error\":\"WiFi not connected\"}");
+            return;
+        }
+        if (jobType != JOB_NONE) {
+            request->send(429, "application/json", "{\"error\":\"Busy, try again\"}");
+            return;
+        }
+        jobParam = "";
+        jobResult = "";
+        jobHttpCode = 0;
+        jobFinished = false;
+        jobType = JOB_STATION_REMAP;
+        request->send(202, "application/json", "{\"status\":\"pending\"}");
+    });
+
     // Settings GET
     server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!checkAuth(request)) return;
@@ -928,6 +1021,19 @@ void setupWebServer() {
         doc["brightness"] = brightnessSetting;
         doc["brightness_max"] = MAX_BRIGHTNESS;
         doc["api_host"] = apiHost;
+        // The sources this firmware can ask, so the page lists exactly those.
+        JsonArray providerList = doc["providers"].to<JsonArray>();
+        for (size_t i = 0; i < transit::providerCount(); i++) {
+            const transit::Provider& provider = transit::providerAt(i);
+            JsonObject entry = providerList.add<JsonObject>();
+            entry["host"] = provider.host;
+            entry["label"] = provider.label;
+            if (provider.attributionText && provider.attributionUrl) {
+                entry["attribution"] = provider.attributionText;
+                entry["attribution_url"] = provider.attributionUrl;
+            }
+            if (provider.note) entry["note"] = provider.note;
+        }
         doc["filter_suburban"] = filters.suburban;
         doc["filter_subway"] = filters.subway;
         doc["filter_tram"] = filters.tram;
@@ -994,6 +1100,7 @@ void setupWebServer() {
         if (request->hasParam("dep_count", true)) {
             int val = request->getParam("dep_count", true)->value().toInt();
             if (val >= 1 && val <= 15) {
+                if (val != depCountSetting) lastFetchTime = 0; // fetch for the new row count
                 depCountSetting = val;
                 changed = true;
             }
@@ -1039,9 +1146,10 @@ void setupWebServer() {
         }
         if (request->hasParam("api_host", true)) {
             String val = request->getParam("api_host", true)->value();
-            // Only allow known safe hosts
-            if (val == "v6.bvg.transport.rest" || val == "v6.vbb.transport.rest") {
-                apiHost = val;
+            // Only hosts from the provider table: the device never contacts
+            // an address a request handed it.
+            if (transit::findProvider(val.c_str()) != nullptr) {
+                selectProvider(val);
                 lastFetchTime = 0; // Trigger immediate re-fetch
                 changed = true;
             }
@@ -1327,6 +1435,9 @@ void processPendingJob() {
             jobType = JOB_NONE;
             jobFinished = false;
             jobResult = "";
+            // An uncollected remap is simply not applied: the stations stay
+            // as they were and the page offers the remap again.
+            remapProposalCount = 0;
         }
         return;
     }
@@ -1336,6 +1447,7 @@ void processPendingJob() {
 
     switch (jobType) {
         case JOB_STATION_SEARCH: runStationSearch(); break;
+        case JOB_STATION_REMAP: runStationRemap(); break;
         case JOB_FIRMWARE_CHECK: runFirmwareCheck(); break;
         case JOB_FIRMWARE_UPDATE:
             // Reports through /api/firmware/status, not through /api/job.
@@ -1348,42 +1460,254 @@ void processPendingJob() {
     jobFinished = true;
 }
 
+// ===== Departure sources =====
+
+// Point the device at the source stored under `host`. A host this firmware
+// has no entry for (a setting written by another version) falls back to the
+// default instead of being contacted.
+void selectProvider(const String& host) {
+    const transit::Provider* found = transit::findProvider(host.c_str());
+    if (!found) found = transit::findProvider(TRANSIT_DEFAULT_HOST);
+    if (!found) found = &transit::defaultProvider();
+    activeProvider = found;
+    apiHost = found->host;
+}
+
+// transitGet() result when the service answered 200 but the body could not
+// be read. Clear of the range HTTPClient uses for its own errors (-1..-11).
+#define TRANSIT_BAD_BODY (-100)
+
+// One GET against a departure service. On a 200 the body is handed to
+// `readBody` as a stream; nothing is buffered, the answers are larger than
+// the free heap. Returns the HTTP status, a negative HTTPClient error, or
+// TRANSIT_BAD_BODY.
+int transitGet(const std::string& url, uint16_t timeoutMs, const std::function<bool(Stream&)>& readBody) {
+    WiFiClientSecure client;  // declared first: it has to outlive `http`
+#if TRANSIT_VERIFY_TLS
+    // The server has to prove it is the service that was asked, against the
+    // root certificates that ship with the Arduino core — the same check the
+    // firmware update makes. Without it anyone on the network path could
+    // hand the board a timetable of their own.
+    client.setCACertBundle(CA_BUNDLE_START);
+#else
+    client.setInsecure();
+#endif
+
+    HTTPClient http;
+    if (!http.begin(client, url.c_str())) return HTTPC_ERROR_CONNECTION_REFUSED;
+
+    // HTTP/1.0 on purpose. Asked in 1.1, a MOTIS server answers with chunked
+    // transfer encoding, and getStream() hands out the raw socket — chunk
+    // sizes included — which is not JSON. A 1.0 request gets the plain body,
+    // ended by the connection closing. transport.rest sends a Content-Length
+    // either way; asking everyone in 1.0 keeps it to one way of reading.
+    http.useHTTP10(true);
+    http.setReuse(false);
+    // None of the endpoints redirects; an answer that does is not followed
+    // to a host that is not in the provider table.
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    // Who is asking: name, version and where to reach the maintainers.
+    // Transitous requires it of every client (https://transitous.org/api/).
+    http.setUserAgent(TRANSIT_USER_AGENT);
+    http.setConnectTimeout(timeoutMs);
+    http.setTimeout(timeoutMs);
+    // The TLS handshake has a limit of its own, two minutes by default —
+    // longer than the watchdog allows the loop to stand still. In seconds.
+    client.setHandshakeTimeout((timeoutMs + 999) / 1000);
+
+    int code = http.GET();
+    if (code == HTTP_CODE_OK) {
+        if (!readBody(http.getStream())) code = TRANSIT_BAD_BODY;
+    } else if (code < 0) {
+        // Say why: "connection refused" is also what a failed certificate
+        // check looks like from up here.
+        char reason[96] = "";
+        client.lastError(reason, sizeof(reason));
+        Serial.printf("[Transit] request failed: %s (%s)\n", http.errorToString(code).c_str(), reason);
+    }
+    http.end();
+    return code;
+}
+
+#define STATION_SEARCH_RESULTS 8
+
 void runStationSearch() {
+    jobResult = "null";
     if (WiFi.status() != WL_CONNECTED) {
         jobHttpCode = 503;
-        jobResult = "null";
         return;
     }
 
-    HTTPClient http;
-    String url = "https://" + apiHost + "/locations?query=" + urlEncode(jobParam) +
-                 "&results=5&stops=true&addresses=false&poi=false&pretty=false";
-    http.begin(url);
-    http.setTimeout(8000);
-    jobHttpCode = http.GET();
+    const transit::Provider& provider = *activeProvider;
+    const std::string url =
+        transit::stationSearchUrl(provider, jobParam.c_str(), STATION_SEARCH_RESULTS, NAN, NAN);
 
-    if (jobHttpCode == 200) {
-        // Keep only the fields the portal needs — the raw response carries a
-        // lot of geo/product data that would waste both heap and bandwidth.
-        JsonDocument filter;
-        JsonObject item = filter.add<JsonObject>();
-        item["id"] = true;
-        item["name"] = true;
-        item["type"] = true;
+    int code = transitGet(url, 8000, [&provider](Stream& body) {
+        // Keep only the fields the page needs — the raw answer carries a lot
+        // of geo/product data that would waste both heap and bandwidth.
+        JsonDocument raw;
+        if (transit::readStationSearch(provider.dialect, body, raw)) return false;
 
-        JsonDocument doc;
-        DeserializationError err = deserializeJson(doc, http.getStream(),
-                                                  DeserializationOption::Filter(filter));
-        if (err) {
-            jobHttpCode = 500;
-            jobResult = "null";
-        } else {
-            serializeJson(doc, jobResult);
-        }
-    } else {
-        jobResult = "null";
+        // Both sources' answers leave here in one shape, so the page does not
+        // have to know which one it is talking to.
+        JsonDocument hits;
+        transit::normalizeStations(provider.dialect, raw, hits, STATION_SEARCH_RESULTS);
+        jobResult = "";
+        serializeJson(hits, jobResult);
+        return true;
+    });
+
+    if (code == TRANSIT_BAD_BODY) code = 500;       // answered, but not with what was asked for
+    else if (code < 0) code = 502;                  // never reached the service
+    jobHttpCode = code;
+    if (code != 200) jobResult = "null";
+}
+
+// Look up, on the active source, every saved station that it cannot load:
+// one saved under another source, or one whose ID it has stopped recognising.
+// Only proposes; applyStationRemap() makes the changes.
+void runStationRemap() {
+    jobResult = "null";
+    remapProposalCount = 0;
+    if (WiFi.status() != WL_CONNECTED) {
+        jobHttpCode = 503;
+        return;
     }
-    http.end();
+
+    const transit::Provider& provider = *activeProvider;
+    remapProvider = &provider;
+
+    // The requests take seconds; work from a copy of what was saved.
+    struct Saved { String id; String name; float lat; float lon; };
+    Saved saved[MAX_STATIONS];
+    int savedCount = 0;
+    for (int i = 0; i < stationCount && i < MAX_STATIONS; i++) {
+        const bool atHome = transit::idFitsDialect(stations[i].id.c_str(), provider.dialect) &&
+                            !stations[i].idStale;
+        if (atHome) continue;
+        saved[savedCount++] = {stations[i].id, stations[i].name, stations[i].lat, stations[i].lon};
+    }
+
+    bool rateLimited = false;
+    for (int i = 0; i < savedCount; i++) {
+        RemapProposal& proposal = remapProposals[remapProposalCount++];
+        proposal = RemapProposal();
+        proposal.fromId = saved[i].id;
+        if (rateLimited) continue;  // stays FAILED: reported, and nothing is changed
+        if (i > 0) delay(200);
+
+        const float lat = saved[i].lat;
+        const float lon = saved[i].lon;
+        const std::string url = transit::stationSearchUrl(provider, saved[i].name.c_str(),
+                                                          STATION_SEARCH_RESULTS, lat, lon);
+        int code = transitGet(url, 8000, [&](Stream& body) {
+            JsonDocument raw;
+            if (transit::readStationSearch(provider.dialect, body, raw)) return false;
+            JsonDocument hits;
+            transit::normalizeStations(provider.dialect, raw, hits, STATION_SEARCH_RESULTS);
+
+            // The search ranks by name; where a position is on record it has
+            // to confirm the hit. "Hauptbahnhof" exists in every city, and a
+            // board for the wrong one is worse than none.
+            const int pick = transit::pickCounterpart(hits.as<JsonArrayConst>(), lat, lon);
+            if (pick < 0) {
+                proposal.outcome = RemapProposal::UNMATCHED;
+                return true;
+            }
+            JsonObjectConst hit = hits[pick];
+            proposal.id = hit["id"] | "";
+            proposal.name = hit["name"] | "";
+            proposal.lat = hit["lat"] | (float)NAN;
+            proposal.lon = hit["lon"] | (float)NAN;
+            proposal.outcome = RemapProposal::MATCHED;
+            return true;
+        });
+        esp_task_wdt_reset();
+
+        if (code == 429) rateLimited = true;
+        Serial.printf("[Remap] %s: HTTP %d, %s\n", saved[i].name.c_str(), code,
+                      proposal.outcome == RemapProposal::MATCHED ? proposal.name.c_str()
+                      : proposal.outcome == RemapProposal::UNMATCHED ? "no counterpart" : "failed");
+    }
+
+    jobHttpCode = 200;
+}
+
+// Apply what runStationRemap() found and report it. Called from the /api/job
+// handler, i.e. on the web server's task like every other station change.
+//
+// A station is only ever rewritten in place — to the counterpart that was
+// found for it. One without a counterpart, or whose lookup failed, is left
+// exactly as it was: still saved, flagged in the page, and picked up again
+// when the old source is selected.
+String applyStationRemap() {
+    JsonDocument doc;
+    JsonArray matched = doc["matched"].to<JsonArray>();
+    JsonArray unmatched = doc["unmatched"].to<JsonArray>();
+    JsonArray failed = doc["failed"].to<JsonArray>();
+
+    // The source was changed again while the lookups ran: these answers are
+    // for the wrong one.
+    const bool current = (remapProvider == activeProvider);
+    bool changed = false;
+
+    for (int i = 0; i < remapProposalCount; i++) {
+        const RemapProposal& proposal = remapProposals[i];
+        int idx = -1;
+        for (int j = 0; j < stationCount; j++) {
+            if (stations[j].id == proposal.fromId) { idx = j; break; }
+        }
+        if (idx < 0) continue;  // removed in the meantime
+        Station& station = stations[idx];
+
+        if (!current) {
+            // Looked up for a source that is no longer selected. Only worth
+            // a word if the station is foreign to the one that is now.
+            if (!transit::idFitsDialect(station.id.c_str(), activeProvider->dialect) || station.idStale) {
+                failed.add(station.name);
+            }
+            continue;
+        }
+        if (proposal.outcome == RemapProposal::FAILED) {
+            failed.add(station.name);
+            continue;
+        }
+        if (proposal.outcome == RemapProposal::UNMATCHED || proposal.id.length() == 0) {
+            unmatched.add(station.name);
+            continue;
+        }
+        // Two saved stations can turn out to be the same stop on this source.
+        bool taken = false;
+        for (int j = 0; j < stationCount; j++) {
+            if (j != idx && stations[j].id == proposal.id) taken = true;
+        }
+        if (taken) {
+            unmatched.add(station.name);
+            continue;
+        }
+
+        JsonObject entry = matched.add<JsonObject>();
+        entry["from"] = station.name;
+        entry["to"] = proposal.name;
+        station.id = proposal.id;
+        if (proposal.name.length() > 0) station.name = proposal.name;
+        if (transit::hasPosition(proposal.lat, proposal.lon)) {
+            station.lat = proposal.lat;
+            station.lon = proposal.lon;
+        }
+        station.idStale = false;
+        changed = true;
+    }
+    remapProposalCount = 0;
+
+    if (changed) {
+        saveSettings();
+        lastFetchTime = 0;  // Trigger immediate refresh
+    }
+
+    String out;
+    serializeJson(doc, out);
+    return out;
 }
 
 // ===== Firmware updates =====
@@ -1610,57 +1934,296 @@ void runFirmwareUpdate() {
     pendingRebootAt = millis() + REBOOT_DELAY;
 }
 
-// ===== BVG API =====
+// ===== Departures =====
+
+// How many departures one station's answer may hold. The services treat the
+// requested number as a minimum — everything leaving in the last requested
+// minute comes back too — and Transitous lists a train once per feed that
+// carries it.
+#define FETCH_BATCH_MAX 24
+// Asked for on top of the configured count where duplicates are expected.
+#define MOTIS_DUPLICATE_MARGIN 3
+// A departure this far in the past is no longer worth a row.
+#define DEPARTED_GRACE_SECONDS 60
+// After "too many requests" the device stays quiet for two rounds, and for
+// this long at least.
+#define RATE_LIMIT_PAUSE_MIN 60000
+// Asked for on top of the rows shown, per 30 s between two rounds: what may
+// leave a busy stop in that time.
+#define POOL_RESERVE_PER_30S 3
+
+// One station's answer is read into fetchBatch and the stations are merged
+// into fetchMerged. Only a finished round replaces boardPool, which is what
+// the panel's rows are picked from until the next one (showBoard).
+// Static: together about 13 kB, which does not belong on the loop task's
+// stack next to a TLS handshake.
+static transit::Departure fetchBatch[FETCH_BATCH_MAX];
+static transit::Departure fetchMerged[BVG_MAX_DEPARTURES];
+static transit::Departure boardPool[BVG_MAX_DEPARTURES];
+static size_t boardPoolCount = 0;
+static int boardPerStation = 0;       // rows per station, as set when the pool was fetched
+// What the pool was fetched for: the station behind each `station` index of
+// its entries, and the transport types. A station that does not answer in a
+// later round keeps its entries only if both still hold.
+static String boardStationIds[MAX_STATIONS];
+static transit::Filters boardFilters;
+// The pool entries currently on the panel, in row order.
+static uint8_t boardShown[BVG_MAX_DEPARTURES];
+static size_t boardShownCount = 0;
+
+// Put on the panel what the pool holds for this moment. Rows are only
+// rewritten when their selection changes (`force`: or when the pool did);
+// the minutes are brought up to date either way.
+static void showBoard(bool force) {
+    const int64_t now = (int64_t)time(nullptr);
+    uint8_t picked[BVG_MAX_DEPARTURES];
+    const size_t count = transit::selectBoard(boardPool, boardPoolCount, now, boardPerStation,
+                                              DEPARTED_GRACE_SECONDS, picked, BVG_MAX_DEPARTURES);
+
+    if (force || count != boardShownCount || memcmp(picked, boardShown, count) != 0) {
+        for (size_t i = 0; i < count; i++) {
+            const transit::Departure& in = boardPool[picked[i]];
+            Departure& out = departures[i];
+            out.lineName = in.line;
+            out.direction = in.direction;
+            out.product = in.product;
+            out.when = (time_t)in.when;
+            out.delaySeconds = in.delaySeconds;
+            out.cancelled = in.cancelled;
+        }
+        memcpy(boardShown, picked, count);
+        boardShownCount = count;
+        departureCount = (int)count;
+        // A new round starts at the top; a row dropping out in between must
+        // not send a scrolling board back there. A board that fits on the
+        // panel does not scroll, so it must not be left rotated either.
+        if (force || (int)count <= display::rowsFor(displaySettings.style)) scrollOffset = 0;
+        else scrollOffset %= (int)count;
+    }
+    for (size_t i = 0; i < count; i++) {
+        departures[i].minutesUntil = core::minutesUntil((int64_t)departures[i].when, now);
+    }
+}
+
+static void clearBoard() {
+    boardPoolCount = 0;
+    boardShownCount = 0;
+    departureCount = 0;
+    scrollOffset = 0;
+}
+
+// What a round needs of a saved station, copied before the first request:
+// a round takes seconds, and the web handlers may edit the list meanwhile.
+struct StationSnapshot {
+    String id;
+    String name;
+    int walkTime;
+    float lat;
+    float lon;
+    bool idStale;
+};
+
+// Ask the active source for one station's board, into fetchBatch.
+// Returns what transitGet() returns; *count is how many departures were read.
+static int fetchStationBoard(const transit::Provider& provider, const transit::Filters& wanted,
+                             const StationSnapshot& station, transit::StopLookup lookup,
+                             int64_t fromEpoch, int wanted_count, size_t* count) {
+    *count = 0;
+    int ask = wanted_count;
+    if (provider.dialect == transit::Dialect::Motis) ask += MOTIS_DUPLICATE_MARGIN;
+    if (ask > FETCH_BATCH_MAX) ask = FETCH_BATCH_MAX;
+
+    const std::string url = transit::departuresUrl(provider, station.id.c_str(), station.lat, station.lon,
+                                                   wanted, ask, fromEpoch, BVG_DEPARTURE_DURATION, lookup);
+    if (url.empty()) return 0;
+
+    return transitGet(url, 10000, [&](Stream& body) {
+        // Parsed straight from the socket, keeping only the fields that get
+        // drawn. The full answer for several stations is far larger than the
+        // free heap, so buffering it into a String could fail outright.
+        JsonDocument doc;
+        const DeserializationError err = transit::readDepartures(provider.dialect, body, doc);
+        if (err) {
+            Serial.printf("JSON parse error for %s: %s\n", station.name.c_str(), err.c_str());
+            return false;
+        }
+        *count = transit::extractDepartures(provider.dialect, doc, fetchBatch, FETCH_BATCH_MAX);
+        return true;
+    });
+}
+
+static void markStationIdStale(const String& id) {
+    for (int i = 0; i < stationCount && i < MAX_STATIONS; i++) {
+        if (stations[i].id == id) stations[i].idStale = true;
+    }
+}
+
 void fetchDepartures() {
-    if (WiFi.status() != WL_CONNECTED || stationCount == 0) return;
+    if (WiFi.status() != WL_CONNECTED) return;
+    if (stationCount == 0) {
+        clearBoard();  // the last station was removed
+        lastSuccessfulFetch = millis();  // nothing to ask is not an outage
+        return;
+    }
+
+    const transit::Provider& provider = *activeProvider;
+
+    static const transit::Provider* lastProvider = nullptr;
+    static bool rateLimited = false;
+    static unsigned long rateLimitedAt = 0;
+    // Set when the source answered 404 to a lookup by position as well. That
+    // is no longer about one stop (a place without stops gives an empty
+    // board, not an error): the endpoint itself is gone. Asking twice per
+    // station from then on would only double the failing requests.
+    static bool positionLookupFails = false;
+
+    if (lastProvider != &provider) {
+        // The source was changed: nothing on the panel belongs to this one,
+        // and whatever the previous one said about request limits is moot.
+        if (lastProvider != nullptr) clearBoard();
+        lastProvider = &provider;
+        rateLimited = false;
+        positionLookupFails = false;
+    }
+
+    if (rateLimited) {
+        const unsigned long pause = max((unsigned long)RATE_LIMIT_PAUSE_MIN, 2UL * provider.refreshMs);
+        if (millis() - rateLimitedAt < pause) return;
+        rateLimited = false;
+    }
+
+    // Every "in N minutes" is measured against this clock, and the requests
+    // ask for departures "from now on". Before SNTP has answered both would
+    // be about 1970.
+    if (!core::isPlausibleEpoch((int64_t)time(nullptr))) {
+        Serial.println("Clock not set yet — not fetching departures");
+        return;
+    }
+
+    const transit::Filters wanted = filters;
+    if (!wanted.any()) {
+        // Every transport type is switched off: an empty board is the answer.
+        clearBoard();
+        lastSuccessfulFetch = millis();
+        return;
+    }
+
+    StationSnapshot stops[MAX_STATIONS];
+    int stopCount = 0;
+    for (int i = 0; i < stationCount && i < MAX_STATIONS; i++) {
+        stops[stopCount++] = {stations[i].id, stations[i].name, stations[i].walkTime,
+                              stations[i].lat, stations[i].lon, stations[i].idStale};
+    }
+
+    int perStation = depCountSetting;
+    if (perStation < 1) perStation = 1;
+
+    // Saved under another source, a station's ID means nothing here, so
+    // there is nothing to ask; the page offers to carry the station over.
+    int toAsk = 0;
+    for (int s = 0; s < stopCount; s++) {
+        if (transit::idFitsDialect(stops[s].id.c_str(), provider.dialect)) toAsk++;
+    }
+    if (toAsk == 0) {
+        clearBoard();
+        lastSuccessfulFetch = millis();  // nothing to ask is not an outage
+        return;
+    }
+
+    // The panel shows `perStation` rows per station, but the board has to
+    // last until the next round, and at a busy stop several of those rows
+    // have left by then — the more, the longer the source's interval. So
+    // more is fetched than shown, as far as the pool has room for this many
+    // stations: none once the rows per station reach the pool's size divided
+    // by the stations asked (15, 10, 7, 6 rows for two to five stations).
+    // One request holds FETCH_BATCH_MAX at most, duplicates included.
+    int perStationPool = perStation + POOL_RESERVE_PER_30S * (int)((provider.refreshMs + 29999) / 30000);
+    const int poolShare = BVG_MAX_DEPARTURES / toAsk;
+    if (perStationPool > poolShare) perStationPool = max(perStation, poolShare);
 
     // Keep the previous departures on screen until at least one station has
     // answered. Clearing up front meant a single failed poll blanked the panel.
     bool anySuccess = false;
+    size_t mergedCount = 0;
+    int asked = 0;
+    // Per station of this round: did the source settle what its rows are?
+    // True for an answer and for "no such stop"; false for a request that
+    // failed or was never made.
+    bool settled[MAX_STATIONS] = {};
 
-    for (int s = 0; s < stationCount; s++) {
-        String url = "https://" + apiHost + "/stops/" + urlEncode(stations[s].id) +
-                     "/departures?duration=" + String(BVG_DEPARTURE_DURATION + stations[s].walkTime) +
-                     "&results=" + String(depCountSetting) + "&pretty=false&language=de" +
-                     filterQueryParams();
+    for (int s = 0; s < stopCount; s++) {
+        const StationSnapshot& station = stops[s];
 
-        HTTPClient http;
-        http.begin(url);
-        http.setTimeout(10000);
-        int httpCode = http.GET();
-
-        if (httpCode == 200) {
-            if (!anySuccess) {
-                departureCount = 0;
-                anySuccess = true;
-            }
-            int countBefore = departureCount;
-            parseDeparturesAppend(http.getStream());
-
-            // Filter this station's departures by its walk time
-            if (stations[s].walkTime > 0) {
-                int writeIdx = countBefore;
-                for (int i = countBefore; i < departureCount; i++) {
-                    if (departures[i].minutesUntil >= stations[s].walkTime) {
-                        if (writeIdx != i) departures[writeIdx] = departures[i];
-                        writeIdx++;
-                    }
-                }
-                departureCount = writeIdx;
-            }
-            Serial.println("Station " + stations[s].name + ": OK (" + String(departureCount - countBefore) + " deps)");
-        } else if (httpCode == 429) {
-            Serial.println("Rate limited for " + stations[s].name + ", skipping remaining");
-            http.end();
-            break; // Don't hammer the API
-        } else {
-            Serial.println("API error for " + stations[s].name + ": " + String(httpCode));
+        if (!transit::idFitsDialect(station.id.c_str(), provider.dialect)) {
+            Serial.printf("Station %s: belongs to another source, skipped\n", station.name.c_str());
+            continue;
         }
-        http.end();
-        esp_task_wdt_reset();  // multi-station polls can approach the WDT window
 
         // Small delay between multi-station fetches to avoid rate limiting
-        if (s < stationCount - 1) delay(200);
+        if (asked++ > 0) delay(200);
+
+        // Ask from "now plus the walk" rather than from now: with everything
+        // in the next few minutes out of reach, a request from now would
+        // spend its whole allowance on departures that are then thrown away.
+        const int64_t now = (int64_t)time(nullptr);
+        const int64_t from = now + (int64_t)station.walkTime * 60;
+
+        const bool located = transit::hasPosition(station.lat, station.lon);
+        transit::StopLookup lookup = (station.idStale && located) ? transit::StopLookup::ByPosition
+                                                                  : transit::StopLookup::ById;
+        size_t got = 0;
+        int code = fetchStationBoard(provider, wanted, station, lookup, from, perStationPool, &got);
+        esp_task_wdt_reset();  // multi-station polls can approach the WDT window
+
+        if (code == 404 && provider.dialect == transit::Dialect::Motis &&
+            lookup == transit::StopLookup::ById && located && !positionLookupFails) {
+            // MOTIS IDs carry the name of the dataset they came from, and
+            // some of those names change when the dataset is replaced (one
+            // has the year in it). The ID is then gone for good, but the stop
+            // is still where it was: ask for the board at its position, and
+            // keep doing so until the station is looked up again.
+            code = fetchStationBoard(provider, wanted, station, transit::StopLookup::ByPosition,
+                                     from, perStationPool, &got);
+            esp_task_wdt_reset();
+            if (code == HTTP_CODE_OK) {
+                markStationIdStale(station.id);
+                Serial.printf("Station %s: ID no longer known, fetched by position\n", station.name.c_str());
+            } else if (code == 404) {
+                positionLookupFails = true;
+                Serial.println("Lookup by position answers 404 as well, not trying it again on this source");
+            }
+        }
+
+        settled[s] = (code == HTTP_CODE_OK || code == 404);
+        if (code == HTTP_CODE_OK) {
+            anySuccess = true;
+            if (provider.dialect == transit::Dialect::Motis) {
+                got = transit::dedupeDepartures(fetchBatch, got);
+            }
+            int kept = 0;
+            for (size_t i = 0; i < got && kept < perStationPool; i++) {
+                transit::Departure& dep = fetchBatch[i];
+                if (dep.when < now - DEPARTED_GRACE_SECONDS) continue;
+                // What is out of reach on foot stays out when the board is
+                // picked (the request already starts after the walk; this
+                // catches what a source returns regardless).
+                dep.station = (uint8_t)s;
+                dep.walkMinutes = (uint8_t)constrain(station.walkTime, 0, 255);
+                // Sorted in as it arrives, and capped by time: when the pool
+                // is full, the latest departure makes room — not whichever
+                // station happened to be asked last.
+                mergedCount = transit::insertByTime(fetchMerged, mergedCount, BVG_MAX_DEPARTURES, dep);
+                kept++;
+            }
+            Serial.printf("Station %s: OK (%d deps)\n", station.name.c_str(), kept);
+        } else if (code == 429) {
+            Serial.printf("Rate limited for %s, pausing\n", station.name.c_str());
+            rateLimited = true;
+            rateLimitedAt = millis();
+            break;  // Don't hammer the API
+        } else {
+            Serial.printf("API error for %s: %d\n", station.name.c_str(), code);
+        }
     }
 
     if (!anySuccess) {
@@ -1668,81 +2231,49 @@ void fetchDepartures() {
         return;
     }
 
-    // Sort merged departures by minutesUntil
-    sortDepartures();
-    lastSuccessfulFetch = millis();
-    Serial.println("Total merged departures: " + String(departureCount));
-}
-
-void parseDeparturesAppend(Stream& stream) {
-    // Parse straight from the socket and keep only the fields that get drawn.
-    // The full response for several stations is far larger than the free heap,
-    // so buffering it into a String could fail outright.
-    JsonDocument filter;
-    JsonObject dep = filter["departures"].add<JsonObject>();
-    dep["direction"] = true;
-    dep["when"] = true;
-    dep["plannedWhen"] = true;
-    dep["cancelled"] = true;
-    dep["delay"] = true;
-    dep["line"]["name"] = true;
-    dep["line"]["product"] = true;
-
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, stream, DeserializationOption::Filter(filter));
-    if (err) {
-        Serial.println("JSON parse error: " + String(err.c_str()));
-        return;
-    }
-
-    JsonArray deps = doc["departures"].as<JsonArray>();
-    if (deps.isNull()) return;
-
-    for (JsonObject d : deps) {
-        if (departureCount >= BVG_MAX_DEPARTURES) break;
-
-        Departure& out = departures[departureCount];
-        // A value the source left out or set to null is an empty text, not
-        // the word "null" (which is what as<String>() makes of it).
-        out.lineName = d["line"]["name"] | "";
-        out.direction = d["direction"] | "";
-        out.product = d["line"]["product"] | "";
-        out.cancelled = d["cancelled"] | false;
-        out.delaySeconds = d["delay"] | 0;
-
-        // Calculate minutes until departure
-        const char* whenStr = d["when"] | (const char*)nullptr;
-        if (!whenStr) whenStr = d["plannedWhen"] | (const char*)nullptr;
-
-        // The offset in the string is authoritative; see core::parseIso8601
-        // for why this does not go through mktime().
-        out.minutesUntil = -1;
-        out.when = 0;
-        int64_t depEpoch = 0;
-        if (whenStr && core::parseIso8601(whenStr, &depEpoch)) {
-            out.minutesUntil = core::minutesUntil(depEpoch, (int64_t)time(nullptr));
-            out.when = (time_t)depEpoch;
-        }
-
-        departureCount++;
-    }
-}
-
-// Sort departures by minutesUntil (ascending)
-void sortDepartures() {
-    for (int i = 0; i < departureCount - 1; i++) {
-        for (int j = i + 1; j < departureCount; j++) {
-            if (departures[j].minutesUntil < departures[i].minutesUntil) {
-                Departure tmp = departures[i];
-                departures[i] = departures[j];
-                departures[j] = tmp;
+    // A station that did not answer this round keeps what the last one
+    // fetched for it. The pool is fetched to last longer than one round, and
+    // one timeout should not take a station off the board until the next.
+    if (wanted == boardFilters) {
+        const int64_t now = (int64_t)time(nullptr);
+        for (int s = 0; s < stopCount; s++) {
+            if (settled[s] || !transit::idFitsDialect(stops[s].id.c_str(), provider.dialect)) continue;
+            int previous = -1;
+            for (int o = 0; o < MAX_STATIONS; o++) {
+                if (boardStationIds[o].length() > 0 && boardStationIds[o] == stops[s].id) {
+                    previous = o;
+                    break;
+                }
+            }
+            if (previous < 0) continue;
+            for (size_t i = 0; i < boardPoolCount; i++) {
+                if (boardPool[i].station != previous) continue;
+                if (boardPool[i].when < now - DEPARTED_GRACE_SECONDS) continue;
+                transit::Departure dep = boardPool[i];
+                dep.station = (uint8_t)s;
+                dep.walkMinutes = (uint8_t)constrain(stops[s].walkTime, 0, 255);
+                mergedCount = transit::insertByTime(fetchMerged, mergedCount, BVG_MAX_DEPARTURES, dep);
             }
         }
     }
-    // Trim to max
-    if (departureCount > BVG_MAX_DEPARTURES) {
-        departureCount = BVG_MAX_DEPARTURES;
-    }
+
+    memcpy(boardPool, fetchMerged, mergedCount * sizeof(boardPool[0]));
+    boardPoolCount = mergedCount;
+    boardPerStation = perStation;
+    for (int s = 0; s < MAX_STATIONS; s++) boardStationIds[s] = (s < stopCount) ? stops[s].id : String();
+    boardFilters = wanted;
+    showBoard(true);
+    lastSuccessfulFetch = millis();
+    Serial.printf("Departures fetched: %u, on the board: %d\n", (unsigned)mergedCount, departureCount);
+}
+
+// A fetch stamps each departure with its time. What the panel shows is
+// measured against the clock now, not against when the answer arrived: the
+// minutes that are left, and which departures are still worth a row. Matters
+// most where the source is only asked every two minutes.
+void refreshBoard() {
+    if (!core::isPlausibleEpoch((int64_t)time(nullptr))) return;
+    showBoard(false);
 }
 
 // ===== Display Rendering =====
@@ -1789,21 +2320,10 @@ void renderDisplay(bool steady) {
     const int rows = display::rowsFor(settings.style);
     const unsigned long nowMs = millis();
 
-    // The departures that are still to come. The minutes are worked out now
-    // rather than when the data was fetched, so the countdown keeps running
-    // between two polls and while the data source cannot be reached, and a
-    // vehicle that has left drops off the display.
-    const bool clockValid = timeIsValid();
-    const int64_t nowEpoch = (int64_t)time(nullptr);
-    int upcoming[BVG_MAX_DEPARTURES];
-    int upcomingCount = 0;
-    for (int i = 0; i < departureCount; i++) {
-        const Departure& dep = departures[i];
-        if (clockValid && dep.when != 0 && nowEpoch - (int64_t)dep.when > DEPARTED_GRACE_SECONDS) continue;
-        upcoming[upcomingCount++] = i;
-    }
-
-    if (upcomingCount == 0) {
+    // `departures` is what showBoard() put on the board: once a second it
+    // picks what is still to come and brings the minutes up to date, so the
+    // countdown runs between two polls and a vehicle that has left drops off.
+    if (departureCount == 0) {
         renderTextCentered("Warte auf Daten...", display::messageColor(settings));
         return;
     }
@@ -1811,25 +2331,24 @@ void renderDisplay(bool steady) {
     // Scrolling moves the window on by one departure every scrollSpeedSetting
     // milliseconds, round and round through all of them.
     static unsigned long lastScrollStep = 0;
-    if (!scrollEnabled || upcomingCount <= rows) {
+    if (!scrollEnabled || departureCount <= rows) {
         scrollOffset = 0;
         lastScrollStep = nowMs;
     } else if (nowMs - lastScrollStep >= (unsigned long)scrollSpeedSetting) {
         scrollOffset++;
         lastScrollStep = nowMs;
     }
-    scrollOffset %= upcomingCount;
+    scrollOffset %= departureCount;
 
     display::DepartureView views[display::kMaxRows];
     int count = 0;
-    for (; count < rows && count < upcomingCount; count++) {
-        const Departure& dep = departures[upcoming[(scrollOffset + count) % upcomingCount]];
+    for (; count < rows && count < departureCount; count++) {
+        const Departure& dep = departures[(scrollOffset + count) % departureCount];
         display::DepartureView& view = views[count];
         view.line = dep.lineName.c_str();
         view.direction = dep.direction.c_str();
         view.product = dep.product.c_str();
-        view.minutes = (clockValid && dep.when != 0) ? core::minutesUntil((int64_t)dep.when, nowEpoch)
-                                                     : dep.minutesUntil;
+        view.minutes = dep.minutesUntil;
         view.delaySeconds = dep.delaySeconds;
         view.cancelled = dep.cancelled;
     }
@@ -1904,7 +2423,7 @@ void loadSettings() {
     // Clamped on load too: a value saved by firmware without the limit must
     // not keep drawing more current than the power path is rated for.
     brightnessSetting = constrain(prefs.getInt("brightness", 80), MIN_BRIGHTNESS, MAX_BRIGHTNESS);
-    apiHost = prefs.getString("apiHost", BVG_API_HOST_DEFAULT);
+    selectProvider(prefs.getString("apiHost", TRANSIT_DEFAULT_HOST));
 
     filters.suburban = prefs.getBool("fSuburban", true);
     filters.subway   = prefs.getBool("fSubway", true);
@@ -1942,6 +2461,13 @@ void loadSettings() {
         stations[loaded].name = prefs.getString(("st_nm_" + String(i)).c_str(), "");
         stations[loaded].walkTime =
             constrain(prefs.getInt(("st_wt_" + String(i)).c_str(), 0), 0, MAX_WALK_TIME);
+        // Absent for stations saved by a firmware that did not store positions.
+        float lat = prefs.getFloat(("st_la_" + String(i)).c_str(), NAN);
+        float lon = prefs.getFloat(("st_lo_" + String(i)).c_str(), NAN);
+        if (!transit::hasPosition(lat, lon)) lat = lon = NAN;
+        stations[loaded].lat = lat;
+        stations[loaded].lon = lon;
+        stations[loaded].idStale = false;
         loaded++;
     }
     stationCount = loaded;
@@ -1985,6 +2511,8 @@ void saveSettings() {
         prefs.putString(("st_id_" + String(i)).c_str(), stations[i].id);
         prefs.putString(("st_nm_" + String(i)).c_str(), stations[i].name);
         prefs.putInt(("st_wt_" + String(i)).c_str(), stations[i].walkTime);
+        prefs.putFloat(("st_la_" + String(i)).c_str(), stations[i].lat);
+        prefs.putFloat(("st_lo_" + String(i)).c_str(), stations[i].lon);
     }
     // Drop the entries of stations that were removed, so their data does not
     // stay in flash and cannot come back through a damaged counter.
@@ -1992,6 +2520,8 @@ void saveSettings() {
         prefs.remove(("st_id_" + String(i)).c_str());
         prefs.remove(("st_nm_" + String(i)).c_str());
         prefs.remove(("st_wt_" + String(i)).c_str());
+        prefs.remove(("st_la_" + String(i)).c_str());
+        prefs.remove(("st_lo_" + String(i)).c_str());
     }
     prefs.end();
 }
@@ -2008,20 +2538,4 @@ void factoryReset() {
     WiFi.disconnect(true, true);
     delay(500);
     ESP.restart();
-}
-
-// ===== Utility =====
-String urlEncode(const String& str) {
-    String encoded = "";
-    for (unsigned int i = 0; i < str.length(); i++) {
-        char c = str[i];
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            encoded += c;
-        } else {
-            char buf[4];
-            snprintf(buf, sizeof(buf), "%%%02X", (unsigned char)c);
-            encoded += buf;
-        }
-    }
-    return encoded;
 }

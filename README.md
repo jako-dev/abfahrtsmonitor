@@ -6,7 +6,7 @@ that can be used independently:
 | | What it is | Coverage |
 |---|---|---|
 | **Web app** | A static site with departure boards, a journey planner and a live map. Runs in any browser, installable, no backend. | Any stop in Germany and neighbouring countries (via Transitous), or DB, BVG and VBB |
-| **ESP32 firmware** | Drives a 128×32 HUB75 LED matrix as a physical departure display, configured from a built-in web page. | Berlin and Brandenburg (BVG or VBB) |
+| **ESP32 firmware** | Drives a 128×32 HUB75 LED matrix as a physical departure display, configured from a built-in web page. | Berlin and Brandenburg (BVG or VBB) out of the box; any stop Transitous knows, across Europe, when that source is selected |
 
 **[Open the live demo →](https://jako-dev.github.io/abfahrtsmonitor/)**
 
@@ -313,7 +313,10 @@ guarantee**, and each has conditions of use:
   attribution link and polls live vehicles no faster than every 30 seconds.
   **Contact information is up to you:** if you deploy this with Transitous
   enabled, add a way to reach you to your deployment, and get in touch with
-  the Transitous project before running many displays.
+  the Transitous project before running many displays. Transitous is for
+  open-source, **non-commercial** projects only. What this means for the
+  hardware display is under
+  [Data sources of the display](#data-sources-of-the-display).
 - [transport.rest](https://transport.rest/) (BVG, VBB, DB) is a hobby-run
   service with a rate limit of 100 requests per minute; the app spaces its
   requests to stay under it.
@@ -407,17 +410,20 @@ printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
 ### What it does
 
 - Shows the next departures on a **128×32 pixel** matrix (2× 64×32 panels):
-  line, destination, minutes until departure. With scrolling switched on the
-  display steps through all loaded departures (up to 30)
-- **Three designs** to choose from, two of them in one LED colour like the
-  displays on a platform (see [Display designs](#display-designs))
-- The minutes **count down on the device**: they are worked out when the
-  picture is drawn, not when the data arrived, and a vehicle that has left
-  drops off the display
+  line, destination, minutes until departure. Two or three rows are visible,
+  depending on the design; with scrolling switched on the display steps
+  through all departures on the board (up to 30)
+- **Three designs** to choose from: one with the line badge in the line's
+  colour, two in one LED colour like the displays on a platform (see
+  [Display designs](#display-designs))
 - Up to **five stations**, merged into one list sorted by departure time, each
   with its own walk time
-- Data from **BVG or VBB**, refreshed every 30 seconds. The firmware does not
-  support Transitous or DB, so it covers Berlin and Brandenburg only
+- Data from **BVG, VBB or Transitous**. BVG and VBB cover Berlin and
+  Brandenburg and are asked every 30 seconds; Transitous covers stops across
+  Europe and is asked every two minutes. Between two requests the display
+  runs on its own clock: minutes count down and departed trains make room for
+  the next ones, as far as the 30 departures it holds for all stations
+  together reach (see [Data sources of the display](#data-sources-of-the-display))
 - The same transport filters as the web app
 - **Setup without a computer**: on first start the device opens its own WiFi
   network with a captive portal for entering WiFi credentials
@@ -564,7 +570,7 @@ device. No reflashing is needed.
 | Setting | Options |
 |---------|---------|
 | Stations | Up to 5; search by name, walk time 0–30 min per station |
-| Data source | BVG or VBB |
+| Data source | BVG, VBB or Transitous. After a change the saved stations are looked up in the new source |
 | Number of departures | 3, 6, 9, 12 or 15 per station |
 | Scrolling | On/off (off by default, showing the next two or three depending on the design), step time 1.5–8 s |
 | Design | `led_matrix`, `bvg_platform` or `bvg_compact`, with live preview (see [Display designs](#display-designs)) |
@@ -576,6 +582,76 @@ device. No reflashing is needed.
 | Security | Password for the configuration page (HTTP Basic Auth, user `admin`), chosen during setup |
 | Firmware | Check for a release, install it, or upload a `.bin` |
 | Factory reset | Wipes all settings, including WiFi credentials |
+
+### Data sources of the display
+
+| Source | Coverage | Asked every | Conditions |
+|--------|----------|-------------|------------|
+| BVG **(default)** | Berlin | 30 s | [transport.rest](https://transport.rest/), hobby-run, rate limited |
+| VBB | Berlin + Brandenburg | 30 s | as above |
+| Transitous | Europe, wherever a timetable feed exists | 2 min | [Usage policy](https://transitous.org/api/): open-source, non-commercial projects only |
+
+**Real time depends on the feed, not on the display.** Transitous passes on
+delays and cancellations where the operator publishes them. That differs by
+region and can differ from the other sources: in a test on 25 December 2026,
+Stuttgart, Munich, Zurich, Paris, Prague and Copenhagen came with real time,
+while Berlin's S-Bahn and U-Bahn had it through BVG but not through
+Transitous. For Berlin, BVG or VBB is the better choice.
+
+**Stations belong to a source.** A station ID from BVG means nothing to
+Transitous and vice versa. When the source is changed, the configuration page
+looks every saved station up in the new source and carries it over; the
+station's position, stored with it, confirms that the hit is the same place.
+A station the new source does not have stays saved, is marked on the page and
+is shown again once its own source is selected. *Stationen übertragen* repeats
+the lookup. Stations saved by firmware older than this have no position and
+are matched by name only.
+
+**What using Transitous asks of you.** The firmware does its part: it sends
+a `User-Agent` with the project name, version and this repository's address
+with every request, the configuration page links the
+[list of sources](https://transitous.org/sources/), and one station costs 720
+requests a day. The rest is yours:
+
+- The policy excludes commercial use and wants the source code of the client
+  published under an open-source licence.
+- It asks to be told about automated requests beforehand, in the project's
+  Matrix channel. A display that polls around the clock is that. Each
+  further station adds another 720 requests a day.
+- If you build from a fork, change `GITHUB_OWNER`/`GITHUB_REPO` in
+  `esp32/src/config.h` or set `TRANSIT_USER_AGENT`, so the contact address in
+  the `User-Agent` is yours.
+
+**Your own server.** Transitous runs [MOTIS](https://github.com/motis-project/motis),
+and the firmware talks to any other MOTIS server the same way. A build can add
+one as a fourth source through build flags, with no change to the code. Add
+them to the `build_flags` of `[env:esp32dev]` in `esp32/platformio.ini`:
+
+```ini
+build_flags =
+    -DCORE_DEBUG_LEVEL=1
+    -DBOARD_HAS_PSRAM=0
+    '-D TRANSIT_CUSTOM_HOST="motis.example.org"'
+    '-D TRANSIT_CUSTOM_PATH="/transit"'
+    '-D TRANSIT_CUSTOM_LABEL="Mein Server"'
+    '-D TRANSIT_CUSTOM_REFRESH_MS=30000'
+    '-D TRANSIT_DEFAULT_HOST="motis.example.org"'
+    '-D TRANSIT_USER_AGENT="MyDisplay/1.0 (+https://example.org)"'
+```
+
+Only `TRANSIT_CUSTOM_HOST` is required. `TRANSIT_CUSTOM_PATH` is for a server
+whose API is not at the root of the host, `TRANSIT_CUSTOM_LABEL` is the name
+on the configuration page, `TRANSIT_CUSTOM_REFRESH_MS` the polling interval
+(30 s if left out), and `TRANSIT_DEFAULT_HOST` makes it the source a fresh
+device starts with. The server has to be reachable over HTTPS with a
+certificate from a public authority.
+
+`TRANSIT_CUSTOM_CREDIT` and `TRANSIT_CUSTOM_CREDIT_URL` add an attribution
+link to the page. The address is a build setting rather than a field on the
+page on purpose: the device only contacts hosts its firmware names.
+
+The requests and the parsing live in `esp32/lib/transit` and are unit tested
+against recorded answers of the real services (`pio test -e native`).
 
 ### Firmware updates
 
@@ -664,12 +740,14 @@ abfahrtsmonitor/
 │   ├── lib/
 │   │   ├── core/           # Pure helpers (time, versions, request checks) with no Arduino dependency
 │   │   ├── display/        # The display designs: fonts, layouts, colours; no Arduino dependency
+│   │   ├── transit/        # Departure sources: BVG/VBB and Transitous requests and parsing
 │   │   └── fwverify/       # Signature check for updates (mbedTLS only)
 │   ├── tools/              # Helper scripts for the release workflow
 │   │   └── preview/        # Renders the display designs to PNG files on the computer
 │   └── test/
 │       ├── test_core/      # Host unit tests: pio test -e native
-│       └── test_display/   # Host unit tests of the display designs
+│       ├── test_display/   # ... of the display designs
+│       └── test_transit/   # ... of the departure sources, against recorded API answers
 ├── tests/
 │   └── web/                # Node tests for the web app: node --test "tests/web/*.test.js"
 └── .github/
@@ -711,8 +789,12 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
 | No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
 | Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
-| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; the two one-colour designs show lower case and umlauts. Destinations that do not fit are shortened and end in a dot |
+| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; the two one-colour designs show lower case and umlauts. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
 | Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
+| A station is marked *Andere Datenquelle* | It was saved with another data source and is not shown. Click *Stationen übertragen*, or search for it again |
+| A station is marked *Kennung veraltet* | Transitous renamed the dataset the station's ID came from. The display keeps working by the station's position; *Stationen übertragen* fetches the new ID |
+| No delays shown on Transitous | The feed for that operator carries no real time. In Berlin, use BVG or VBB |
+| Departures stopped after an update or a source change | The serial monitor shows the HTTP status or the TLS error of each request |
 | Update check finds a release but cannot install it | The release has no `abfahrtsmonitor.bin` asset |
 
 ## Security
@@ -745,9 +827,11 @@ into a public `config.json`.
   ([docs/firmware-updates.md](docs/firmware-updates.md)). Without one, anyone
   with write access to this repository's releases can supply a firmware, and
   anyone who can log in to the configuration page can upload one.
-- **Departure data is fetched without verifying the server's TLS
-  certificate.** Someone who can intercept the device's traffic could show
-  false departures.
+- **Departure data is fetched over verified HTTPS**, against the same list
+  of certificate authorities as the updates. This has not been tried on a
+  device yet; if a board cannot complete the check, building with
+  `-D TRANSIT_VERIFY_TLS=0` turns it off, at the price that someone who can
+  intercept the device's traffic could show false departures.
 - WiFi credentials and the page password are stored **in plain text** in the
   ESP32's flash, readable by anyone with physical access and a serial cable.
 
@@ -756,8 +840,11 @@ port 80 to the internet.
 
 ## Known limitations
 
-- **The hardware display is Berlin/Brandenburg only**, and its time zone is
-  fixed to German local time.
+- **The hardware display is made for Berlin first.** With Transitous it
+  shows stops across Europe, but its time zone is fixed to German local time
+  (this only affects the night mode), and the line colours are Berlin's: a
+  line called U2 or S1 is drawn in Berlin's colour for that name wherever it
+  runs, every other line in the colour of its transport type.
 - **Everything depends on free third-party services** with no availability
   guarantee and with usage conditions (see [Data sources](#data-sources)).
   Running this beyond personal use means talking to those projects or hosting
