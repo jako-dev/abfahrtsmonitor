@@ -160,7 +160,10 @@ void test_digest_matches_hex() {
     TEST_ASSERT_FALSE(core::isHexDigest("0123", 3));
 }
 
-// What the panel draws for a UTF-8 string, decoded the way font.h does it.
+// What core::foldToAscii makes of a UTF-8 string, decoded the way
+// lib/display does it. The German umlauts and the sharp s never get here from
+// the panel: lib/display picks them out first, and what it draws for them is
+// checked in test_display. The function promises them all the same.
 static void assertFolds(const char* expected, const char* utf8) {
     char out[64];
     size_t n = 0;
@@ -180,7 +183,7 @@ static void assertFolds(const char* expected, const char* utf8) {
 }
 
 static void test_station_names_fold_to_ascii() {
-    // What the font folded before, and still must.
+    // The German letters, as the function's header promises them.
     assertFolds("Schonhauser Allee", "Schönhauser Allee");
     assertFolds("AOUaous", "ÄÖÜäöüß");
     assertFolds("Cafe E", "Café È");

@@ -84,6 +84,32 @@
             border: 1px solid transparent; transition: border-color 0.2s;
         }
         .search-result:hover { border-color: #89b4fa; }
+        .select {
+            width: 100%; padding: 10px 14px;
+            border: 1px solid #2a2a4a; border-radius: 8px;
+            background: #0f3460; color: #eee;
+            font-size: 0.95rem; margin-bottom: 12px;
+        }
+        @media (max-width: 340px) { .select { padding: 10px 8px; } }
+        .hint { font-size: 0.75rem; color: #888; margin-bottom: 12px; }
+        .screen-preview {
+            display: block; width: 100%; height: auto;
+            background: #000; border-radius: 8px;
+            border: 6px solid #000; margin-bottom: 6px;
+        }
+        .check-row {
+            display: flex; align-items: center; gap: 8px;
+            margin-bottom: 12px; cursor: pointer;
+        }
+        .check-row input { flex: none; width: 18px; height: 18px; accent-color: #ffcc00; }
+        .check-row span { font-size: 0.9rem; color: #eee; }
+        .color-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+        .color-row input {
+            width: 52px; height: 36px; padding: 2px;
+            border: 1px solid #2a2a4a; border-radius: 8px;
+            background: #0f3460; cursor: pointer;
+        }
+        .color-row span { font-size: 0.85rem; color: #aaa; }
         .msg { padding: 10px; border-radius: 8px; margin: 10px 0; font-size: 0.85rem; }
         .msg-success { background: #1a4a2a; color: #44ff44; }
         .msg-error { background: #4a1a1a; color: #ff4444; }
@@ -156,7 +182,7 @@
             <p id="provider-note" class="hidden" style="font-size:0.75rem;color:#888;margin:-4px 0 4px;"></p>
             <p class="provider-credit hidden"></p>
             <label for="dep-count">Anzahl Abfahrten</label>
-            <select id="dep-count" onchange="saveSetting('dep_count', this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="dep-count" onchange="saveSetting('dep_count', this.value, this)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
                 <option value="3">3</option>
                 <option value="6">6</option>
                 <option value="9">9</option>
@@ -164,11 +190,11 @@
                 <option value="15">15</option>
             </select>
             <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
-                <input type="checkbox" id="scroll-enabled" onchange="saveSetting('scroll_enabled', this.checked ? '1' : '0')" style="width:18px;height:18px;accent-color:#ffcc00;">
+                <input type="checkbox" id="scroll-enabled" onchange="saveSetting('scroll_enabled', this.checked ? '1' : '0', this)" style="width:18px;height:18px;accent-color:#ffcc00;">
                 <span style="font-size:0.9rem;">Scrollen aktiviert</span>
             </label>
             <label for="scroll-speed">Scroll-Geschwindigkeit</label>
-            <select id="scroll-speed" onchange="saveSetting('scroll_speed', this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="scroll-speed" onchange="saveSetting('scroll_speed', this.value, this)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
                 <option value="1500">1.5s (Schnell)</option>
                 <option value="2000">2s</option>
                 <option value="3000">3s (Standard)</option>
@@ -178,11 +204,46 @@
             </select>
             <label for="brightness">Helligkeit</label>
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value)" style="flex:1;accent-color:#ffcc00;">
+                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)" style="flex:1;accent-color:#ffcc00;">
                 <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Wenn Scrollen deaktiviert ist, werden nur die nächsten 3 Abfahrten angezeigt.</p>
+            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: 3, im Design „BVG-Bahnsteig“ 2.</p>
             <div id="display-msg"></div>
+        </div>
+
+        <!-- Design -->
+        <div class="card">
+            <h2>Design</h2>
+            <canvas id="screen-preview" class="screen-preview" width="640" height="160" role="img" aria-label="Live-Vorschau der LED-Anzeige"></canvas>
+            <p id="screen-preview-note" class="hint">Live-Vorschau: So sieht die Anzeige gerade aus.</p>
+            <p class="provider-credit hidden"></p>
+            <label for="display-style">Darstellung</label>
+            <select id="display-style" class="select" onchange="saveDesign('style', this.value)">
+                <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
+                <option value="bvg_platform">BVG-Bahnsteig: 2 Zeilen</option>
+                <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
+            </select>
+            <div id="theme-row">
+                <label for="display-theme">LED-Farbe</label>
+                <select id="display-theme" class="select" onchange="saveDesign('theme', this.value)">
+                    <option value="bvg">BVG-Gelb (Original)</option>
+                    <option value="bvg_white">Weiß</option>
+                    <option value="amber">Amber (Retro)</option>
+                    <option value="red">Rot</option>
+                    <option value="green">Grün</option>
+                    <option value="custom">Eigene Farbe</option>
+                </select>
+                <label id="led-color-row" class="color-row hidden">
+                    <input type="color" id="led-color" value="#f0d722" onchange="queueColor(this.value)">
+                    <span>Eigene Farbe wählen</span>
+                </label>
+            </div>
+            <p id="theme-note" class="hint hidden">Die LED-Farbe gilt für die beiden einfarbigen Designs. „LED-Matrix“ zeigt jede Linie in ihrer eigenen Farbe.</p>
+            <label class="check-row">
+                <input type="checkbox" id="blink-arriving" onchange="saveDesign('blink_arriving', this.checked ? '1' : '0')">
+                <span>Zeile blinkt, wenn die Bahn sofort abfährt</span>
+            </label>
+            <div id="design-msg"></div>
         </div>
 
         <!-- Transport Filters -->
@@ -323,6 +384,9 @@
     async function loadStatus() {
         try {
             const r = await fetch('/api/status');
+            // An error answer (the device is locked for a moment) is not a
+            // status: what the page shows stays as it is until the next one.
+            if (!r.ok) return;
             statusData = await r.json();
             const adminRow = document.getElementById('admin-password-row');
             adminRow.classList.toggle('hidden', !statusData.needs_admin_password);
@@ -345,6 +409,15 @@
             }
             if (statusData.free_heap) {
                 document.getElementById('info-heap').textContent = Math.round(statusData.free_heap / 1024) + ' KB';
+            }
+            displaySleeping = !!statusData.display_sleeping;
+            updatePreviewNote();
+            // The device answers: ask for what the page could not read so
+            // far, or is not sure of any more.
+            if (!settingsLoaded) {
+                if (!settingsAsking) loadSettings();
+            } else {
+                recheckDesign();
             }
             const staleEl = document.getElementById('info-stale');
             if (statusData.data_stale) {
@@ -601,11 +674,11 @@
     // source the device looks the saved stations up again on the new one and
     // reports what it found; stations without a counterpart stay saved.
     let remapRunning = false;
-    let remapFor = '';  // the source the running transfer was started for
+    let remapFor = 0;  // providerChanges when the running transfer was started
     async function remapStations() {
         if (remapRunning) return;
         remapRunning = true;
-        remapFor = savedProvider;
+        remapFor = providerChanges;
         const msgEl = document.getElementById('station-msg');
         msgEl.innerHTML = '<div class="msg" style="background:#0f3460;"><span class="loader"></span> Stationen werden übertragen...</div>';
         try {
@@ -624,7 +697,7 @@
             let data = await pollJob(150) || {};
             // The source was changed once more meanwhile: this result is for
             // the previous one, and the next run reports for the current.
-            if (savedProvider !== remapFor) data = {};
+            if (providerChanges !== remapFor) data = {};
             const names = list => list.map(x => typeof x === 'string' ? x : x.to).join(', ');
             const lines = [];
             if (data.matched && data.matched.length) lines.push('Übertragen: ' + names(data.matched) + '.');
@@ -648,7 +721,7 @@
         }
         remapRunning = false;
         await loadStatus();
-        if (savedProvider !== remapFor && (statusData.stations || []).some(s => s.native === false)) {
+        if (providerChanges !== remapFor && (statusData.stations || []).some(s => s.native === false)) {
             await remapStations();
         }
     }
@@ -674,8 +747,11 @@
         } catch(e) {}
     }
 
-    async function saveSetting(key, val) {
+    // `el`: the control that was changed, for those that save themselves.
+    async function saveSetting(key, val, el) {
         const msgEl = document.getElementById('display-msg');
+        const asOf = uses;
+        let saved = false;
         try {
             const res = await fetch('/api/settings', {
                 method: 'POST',
@@ -683,28 +759,33 @@
                 body: key + '=' + encodeURIComponent(val)
             });
             const data = await res.json();
-            if (data.ok) {
+            saved = !!data.ok;
+            if (saved) {
                 msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
             } else {
                 msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
             }
             setTimeout(() => msgEl.innerHTML = '', 2000);
-            return !!data.ok;
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
-            return false;
         }
+        if (!saved && el) releaseControls([el], asOf);
+        return saved;
     }
 
     // ===== Data source =====
     // The sources this firmware can ask, as /api/settings reports them:
     // [{host, label, attribution?, attribution_url?, note?}]
     let providers = [];
-    let savedProvider = '';
+    // The source the device uses, as far as the page knows: until the
+    // settings have arrived, the one the page starts out showing.
+    let savedProvider = document.getElementById('api-provider').value;
+    let providerChanges = 0;  // changes of source the device has accepted
+    let providerPending = 0;  // changes of source that are on their way
 
     // What the chosen source asks to have said next to its data: who to
-    // credit (a link, shown wherever its data appears) and what to know
-    // before relying on it.
+    // credit (a link, shown wherever its data appears: station search,
+    // source selection, live preview) and what to know before relying on it.
     function renderProviderInfo() {
         const host = document.getElementById('api-provider').value;
         const p = providers.find(x => x.host === host) || {};
@@ -726,15 +807,53 @@
         });
     }
 
+    // Fills the list of sources and selects the one the device uses, from an
+    // answer of /api/settings. `changesBefore`: providerChanges when that was
+    // asked. An answer that a change made on the page has overtaken does not
+    // put the previous source back.
+    function applyDeviceProvider(data, changesBefore) {
+        const select = document.getElementById('api-provider');
+        const shown = select.value;
+        if (Array.isArray(data.providers) && data.providers.length) {
+            providers = data.providers;
+            select.textContent = '';
+            providers.forEach(p => {
+                const option = document.createElement('option');
+                option.value = p.host;
+                option.textContent = p.label;
+                select.appendChild(option);
+            });
+        }
+        if (providerChanges !== changesBefore) {
+            // The device has accepted a change since this was asked: the
+            // answer may be older than that change.
+            select.value = shown;
+        } else if (providerPending) {
+            // A change is on its way and the select shows it. Should the
+            // device refuse it, this is the source it goes on using.
+            select.value = shown;
+            if (providers.some(p => p.host === data.api_host)) savedProvider = data.api_host;
+        } else {
+            if (data.api_host) select.value = data.api_host;
+            savedProvider = select.value;
+        }
+        renderProviderInfo();
+    }
+
     async function changeProvider(host) {
         const select = document.getElementById('api-provider');
-        if (!await saveSetting('api_host', host)) {
-            select.value = savedProvider;  // the device kept the old one
-            renderProviderInfo();
-            return;
+        providerPending++;
+        const accepted = await saveSetting('api_host', host);
+        providerPending--;
+        if (accepted) {
+            savedProvider = host;
+            providerChanges++;
         }
-        savedProvider = host;
+        // With no newer change on its way the select shows what the device
+        // uses: the new source, or the old one after a refusal.
+        if (!providerPending) select.value = savedProvider;
         renderProviderInfo();
+        if (!accepted) return;
         // Results from the previous source would add a station this one
         // cannot load, also those of a search that is still on its way.
         resetSearch();
@@ -743,66 +862,332 @@
         if ((statusData.stations || []).some(s => s.native === false)) await remapStations();
     }
 
-    async function loadSettings() {
+    // ===== Design =====
+    // The colour only applies to the one-colour designs, and the colour
+    // picker only to "Eigene Farbe".
+    function updateDesignControls() {
+        const oneColour = document.getElementById('display-style').value !== 'led_matrix';
+        document.getElementById('theme-row').classList.toggle('hidden', !oneColour);
+        document.getElementById('theme-note').classList.toggle('hidden', oneColour);
+        const custom = document.getElementById('display-theme').value === 'custom';
+        document.getElementById('led-color-row').classList.toggle('hidden', !custom);
+    }
+
+    // What the device uses, as it last confirmed, or null while the page
+    // does not know. Every control ends up showing this: a change the device
+    // does not take is undone on the page.
+    let deviceDesign = null;
+    // Changes that wait to be sent or are on their way, per control, and how
+    // many were made at all.
+    const designPending = {};
+    let designChanges = 0;
+    const designBusy = () => Object.values(designPending).some(n => n > 0);
+
+    function noteDesignChange(key) {
+        designChanges++;
+        designPending[key] = (designPending[key] || 0) + 1;
+    }
+
+    // Without a key: all four controls.
+    function showDeviceDesign(key) {
+        if (!deviceDesign) return;
+        const show = {
+            style: v => document.getElementById('display-style').value = v,
+            theme: v => document.getElementById('display-theme').value = v,
+            led_color: v => document.getElementById('led-color').value = v,
+            blink_arriving: v => document.getElementById('blink-arriving').checked = v === '1'
+        };
+        for (const k of key ? [key] : Object.keys(show)) show[k](deviceDesign[k]);
+        updateDesignControls();
+    }
+
+    // The design from an answer to GET /api/settings. An answer that a change
+    // on the page has overtaken says nothing about that change; the device is
+    // asked again once the change is through (see sendDesign()).
+    function applyDeviceDesign(data, changesBefore) {
+        if (!(data.style && data.theme && data.led_color)) return;
+        if (designChanges !== changesBefore || designBusy()) return;
+        deviceDesign = {
+            style: data.style, theme: data.theme, led_color: data.led_color,
+            blink_arriving: data.blink_arriving ? '1' : '0'
+        };
+        showDeviceDesign();
+    }
+
+    async function loadDesign() {
+        const changesBefore = designChanges;
         try {
             const res = await fetch('/api/settings');
+            if (res.ok) applyDeviceDesign(await res.json(), changesBefore);
+        } catch(e) {}
+    }
+
+    let designMsgTimer = null;
+    // While an error text is on the page: since when, and which control it
+    // is about.
+    let designError = null;
+    // `key`: the control whose change this is the answer to.
+    function showDesignMsg(text, ok, key) {
+        // "Gespeichert" for another control does not wipe out the reason why
+        // a change was refused before there was time to read it. For the same
+        // control it does: a newer change of it went through, and the error
+        // is no longer true of what the control shows.
+        if (ok && designError && designError.key !== key &&
+            performance.now() - designError.at < 3000) return;
+        const msgEl = document.getElementById('design-msg');
+        msgEl.innerHTML = '<div class="msg ' + (ok ? 'msg-success' : 'msg-error') + '">' + escHtml(text) + '</div>';
+        designError = ok ? null : {at: performance.now(), key};
+        clearTimeout(designMsgTimer);
+        designMsgTimer = setTimeout(() => {
+            msgEl.innerHTML = '';
+            designError = null;
+        }, ok ? 2500 : 5000);
+    }
+
+    // Changes go to the device one after the other, in the order they were
+    // made on the page.
+    let designChain = Promise.resolve();
+    function saveDesign(key, val, noted) {
+        if (!noted) noteDesignChange(key);
+        updateDesignControls();
+        designChain = designChain.then(() => sendDesign(key, val));
+    }
+
+    // After a change whose answer never came the device may have taken it
+    // all the same, or may yet. Until this time the page asks now and then
+    // what the device uses.
+    let designRecheckUntil = 0;
+    function recheckDesign() {
+        if (performance.now() < designRecheckUntil && !designBusy()) loadDesign();
+    }
+
+    async function sendDesign(key, val) {
+        const reasons = {
+            color_too_dark: 'Diese Farbe ist zu dunkel für die Anzeige.',
+            bad_color: 'Diese Farbe kann die Anzeige nicht darstellen.'
+        };
+        // A device that does not answer must not hold up the changes behind
+        // this one for ever.
+        const giveUp = new AbortController();
+        const giveUpTimer = setTimeout(() => giveUp.abort(), 10000);
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: key + '=' + encodeURIComponent(val),
+                signal: giveUp.signal
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.ok) {
+                if (deviceDesign) deviceDesign[key] = val;
+                showDesignMsg('Gespeichert', true, key);
+                // The display redraws within a fraction of a second.
+                setTimeout(loadPreview, 200);
+            } else {
+                showDesignMsg(res.status === 429
+                    ? 'Das Gerät ist nach falschen Anmeldeversuchen kurz gesperrt. Bitte gleich noch einmal versuchen.'
+                    : (reasons[data.code] || 'Das Design konnte nicht gespeichert werden.'), false, key);
+            }
+        } catch(e) {
+            showDesignMsg('Keine Verbindung zum Gerät.', false, key);
+            designRecheckUntil = performance.now() + 60000;
+        }
+        clearTimeout(giveUpTimer);
+        // What the device said about its design before this point may be
+        // older than this change: such an answer, still on its way, is not
+        // taken (see applyDeviceDesign()).
+        designChanges++;
+
+        // Once no newer change of this control is waiting, the control shows
+        // what the device uses: the new value, or the old one after a refusal.
+        if (--designPending[key] > 0) return;
+        if (deviceDesign) showDeviceDesign(key);
+        if (designBusy()) return;
+        if (!deviceDesign) {
+            loadDesign();
+        } else if (performance.now() < designRecheckUntil) {
+            // Now, a little later, and with the next status the page fetches.
+            loadDesign();
+            setTimeout(recheckDesign, 5000);
+        }
+    }
+
+    // Some browsers report every colour the pointer passes while the colour
+    // picker is open. Only the one it rests on is sent to the device.
+    let colorTimer = null;
+    function queueColor(val) {
+        if (colorTimer === null) noteDesignChange('led_color');
+        else designChanges++;
+        clearTimeout(colorTimer);
+        colorTimer = setTimeout(() => {
+            colorTimer = null;
+            saveDesign('led_color', val, true);
+        }, 400);
+    }
+
+    // ===== Live preview =====
+    // /api/screen returns what the display shows: 128 x 32 pixels, row by
+    // row, two bytes per pixel (RGB565, low byte first). Every pixel is drawn
+    // as one round LED.
+    const SCREEN_W = 128, SCREEN_H = 32;
+    let previewBusy = false;
+    let previewFailures = 0;
+    let displaySleeping = false;
+
+    function updatePreviewNote() {
+        document.getElementById('screen-preview-note').textContent =
+            previewFailures >= 3 ? 'Die Vorschau ist gerade nicht verfügbar.'
+            : displaySleeping ? 'Nachtmodus: Die Anzeige ist gerade aus.'
+            : 'Live-Vorschau: So sieht die Anzeige gerade aus.';
+    }
+
+    function drawPreview(pixels) {
+        const canvas = document.getElementById('screen-preview');
+        const ctx = canvas.getContext('2d');
+        const cell = canvas.width / SCREEN_W;
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        for (let y = 0; y < SCREEN_H; y++) {
+            for (let x = 0; x < SCREEN_W; x++) {
+                const c = pixels.getUint16((y * SCREEN_W + x) * 2, true);
+                // 5-6-5 bits per colour, scaled to 0..255
+                const r = Math.round(((c >> 11) & 31) * 255 / 31);
+                const g = Math.round(((c >> 5) & 63) * 255 / 63);
+                const b = Math.round((c & 31) * 255 / 31);
+                ctx.fillStyle = c ? 'rgb(' + r + ',' + g + ',' + b + ')' : '#161616';
+                ctx.beginPath();
+                ctx.arc((x + 0.5) * cell, (y + 0.5) * cell, cell * 0.4, 0, 2 * Math.PI);
+                ctx.fill();
+            }
+        }
+    }
+
+    async function loadPreview() {
+        // One request at a time, and none while nobody is looking.
+        if (previewBusy || document.hidden) return;
+        previewBusy = true;
+        let shown = false;
+        try {
+            // The device answers 503 while it needs its memory for something
+            // else; the next picture follows soon enough.
+            const res = await fetch('/api/screen', {cache: 'no-store'});
+            if (res.ok) {
+                const data = await res.arrayBuffer();
+                if (data.byteLength === SCREEN_W * SCREEN_H * 2) {
+                    drawPreview(new DataView(data));
+                    shown = true;
+                }
+            }
+        } catch(e) {}
+        previewFailures = shown ? 0 : previewFailures + 1;
+        updatePreviewNote();
+        previewBusy = false;
+    }
+
+    // The controls the person has used. The settings can arrive late (the
+    // first request got lost, the device was busy), and must then not put a
+    // control back that the person has set meanwhile, least of all one that
+    // is only saved with a button, like the password protection.
+    const touched = new WeakSet();
+    const lastUse = new WeakMap();  // control -> `uses` when it was last used
+    let uses = 0;
+    for (const type of ['input', 'change']) {
+        document.addEventListener(type, e => {
+            touched.add(e.target);
+            lastUse.set(e.target, ++uses);
+        }, true);
+    }
+
+    // A change the device did not take leaves its controls showing what the
+    // device does not use. Unless the person has used them again since the
+    // change was sent (`asOf`: `uses` at that moment), they are open again to
+    // what the device reports, and the device is asked.
+    let releases = 0;
+    function releaseControls(controls, asOf) {
+        let released = false;
+        for (const el of controls) {
+            if (lastUse.get(el) > asOf) continue;
+            touched.delete(el);
+            released = true;
+        }
+        if (!released) return;
+        releases++;
+        settingsLoaded = false;
+        if (!settingsAsking) loadSettings();
+    }
+
+    let settingsTries = 0;
+    let settingsLoaded = false;
+    let settingsAsking = false;  // a request, or a retry of it, is under way
+    async function loadSettings() {
+        settingsAsking = true;
+        const releasesBefore = releases;
+        const changesBefore = designChanges;
+        const providerBefore = providerChanges;
+        try {
+            const res = await fetch('/api/settings');
+            // An error answer has none of the settings in it.
+            if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
-            if (data.dep_count) {
-                document.getElementById('dep-count').value = data.dep_count;
-            }
-            document.getElementById('scroll-enabled').checked = !!data.scroll_enabled;
-            if (data.scroll_speed) {
-                document.getElementById('scroll-speed').value = data.scroll_speed;
-            }
+            const fill = (id, set) => {
+                const el = document.getElementById(id);
+                if (!touched.has(el)) set(el);
+            };
+            if (data.dep_count) fill('dep-count', el => el.value = data.dep_count);
+            fill('scroll-enabled', el => el.checked = !!data.scroll_enabled);
+            if (data.scroll_speed) fill('scroll-speed', el => el.value = data.scroll_speed);
             // Brightness
             if (data.brightness_max) document.getElementById('brightness').max = data.brightness_max;
             if (data.brightness) {
-                document.getElementById('brightness').value = data.brightness;
-                document.getElementById('brightness-val').textContent = data.brightness;
-            }
-            // API provider: list what the firmware offers, then select the saved one
-            const providerSelect = document.getElementById('api-provider');
-            if (Array.isArray(data.providers) && data.providers.length) {
-                providers = data.providers;
-                providerSelect.textContent = '';
-                providers.forEach(p => {
-                    const option = document.createElement('option');
-                    option.value = p.host;
-                    option.textContent = p.label;
-                    providerSelect.appendChild(option);
+                fill('brightness', el => {
+                    el.value = data.brightness;
+                    document.getElementById('brightness-val').textContent = data.brightness;
                 });
             }
-            if (data.api_host) {
-                providerSelect.value = data.api_host;
-            }
-            savedProvider = providerSelect.value;
-            renderProviderInfo();
+            // API provider: list what the firmware offers, then select the saved one
+            applyDeviceProvider(data, providerBefore);
             // Sleep settings
-            document.getElementById('sleep-enabled').checked = !!data.sleep_enabled;
-            if (data.sleep_start !== undefined) {
-                document.getElementById('sleep-start').value = data.sleep_start;
-            }
-            if (data.sleep_end !== undefined) {
-                document.getElementById('sleep-end').value = data.sleep_end;
-            }
+            fill('sleep-enabled', el => el.checked = !!data.sleep_enabled);
+            if (data.sleep_start !== undefined) fill('sleep-start', el => el.value = data.sleep_start);
+            if (data.sleep_end !== undefined) fill('sleep-end', el => el.value = data.sleep_end);
             // Transport filters
             document.querySelectorAll('.filter-toggle[data-filter]').forEach(label => {
                 const key = 'filter_' + label.dataset.filter;
-                if (data[key] !== undefined) {
-                    label.querySelector('input').checked = !!data[key];
-                }
+                const input = label.querySelector('input');
+                if (data[key] !== undefined && !touched.has(input)) input.checked = !!data[key];
             });
+            // Design
+            applyDeviceDesign(data, changesBefore);
             // Security — the password itself is never sent back by the device
             authCurrentlyEnabled = !!data.auth_enabled;
-            document.getElementById('auth-enabled').checked = authCurrentlyEnabled;
-        } catch(e) {}
+            fill('auth-enabled', el => el.checked = authCurrentlyEnabled);
+            settingsLoaded = true;
+            settingsAsking = false;
+            settingsTries = 0;
+            // Asked before a control was released: for that control the
+            // answer may be older than a change the device took meanwhile.
+            if (releases !== releasesBefore) {
+                settingsLoaded = false;
+                loadSettings();
+            }
+        } catch(e) {
+            // Until the settings are here the page shows its own defaults,
+            // not what the device uses: ask again a few times, and after
+            // that with every status the page gets (see loadStatus()).
+            if (++settingsTries < 5) {
+                setTimeout(loadSettings, 3000);
+            } else {
+                settingsTries = 0;
+                settingsAsking = false;
+            }
+        }
     }
 
     // Each filter checkbox saves itself independently, same as the other
     // per-setting controls (no separate "Speichern" button needed).
     document.querySelectorAll('.filter-toggle[data-filter]').forEach(label => {
         label.querySelector('input').addEventListener('change', (e) => {
-            saveSetting('filter_' + label.dataset.filter, e.target.checked ? '1' : '0');
+            saveSetting('filter_' + label.dataset.filter, e.target.checked ? '1' : '0', e.target);
         });
     });
 
@@ -859,6 +1244,16 @@
         const start = document.getElementById('sleep-start').value;
         const end = document.getElementById('sleep-end').value;
         const msgEl = document.getElementById('sleep-msg');
+        // The request carries all three values, whichever control was used:
+        // from here on all three count as set by the person.
+        const controls = ['sleep-enabled', 'sleep-start', 'sleep-end']
+            .map(id => document.getElementById(id));
+        for (const el of controls) {
+            touched.add(el);
+            lastUse.set(el, ++uses);
+        }
+        const asOf = uses;
+        let saved = false;
         try {
             const res = await fetch('/api/settings', {
                 method: 'POST',
@@ -866,8 +1261,13 @@
                 body: 'sleep_enabled=' + enabled + '&sleep_start=' + start + '&sleep_end=' + end
             });
             const data = await res.json();
-            if (data.ok) {
+            saved = !!data.ok;
+            if (saved) {
                 msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
+                // Whether the display sleeps now is part of the status. The
+                // device takes a moment to switch, longer while it is busy.
+                setTimeout(loadStatus, 1500);
+                setTimeout(loadStatus, 5000);
             } else {
                 msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
             }
@@ -875,6 +1275,7 @@
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
         }
+        if (!saved) releaseControls(controls, asOf);
     }
 
     async function doFactoryReset() {
@@ -894,12 +1295,19 @@
 
     // Init
     initSleepSelects();
+    updateDesignControls();
     loadStatus();
     loadSettings();
     loadFirmwareVersion();
 
     // Refresh status every 30s
     setInterval(loadStatus, 30000);
+
+    // Live preview of the display. Not once per second: a blinking row is lit
+    // for half a second and dark for half a second, and a picture taken every
+    // full second would always catch the same half.
+    loadPreview();
+    setInterval(loadPreview, 1500);
 
     async function loadFirmwareVersion() {
         try {
