@@ -43,9 +43,9 @@ int luminance(uint32_t c) {
 
 const int kMatrixRowHeight = 10;
 const int kMatrixBadgeHeight = 9;
-// Line names are short ("U7", "ICE 1578"). One that is not, from whatever
-// data source, is cut after ten characters so that it cannot push the
-// destination and the time off the row.
+// Line names are short ("U7", "ICE 1578"). One of more than ten characters,
+// from whatever data source, is cut so that it cannot push the destination
+// and the time off the row.
 const int kMatrixMaxLineWidth = 49;
 
 void drawMatrixRow(Frame& frame, const DepartureView& d, int y) {

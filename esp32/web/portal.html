@@ -86,6 +86,7 @@
             background: #0f3460; color: #eee;
             font-size: 0.95rem; margin-bottom: 12px;
         }
+        @media (max-width: 340px) { .select { padding: 10px 8px; } }
         .hint { font-size: 0.75rem; color: #888; margin-bottom: 12px; }
         .screen-preview {
             display: block; width: 100%; height: auto;
@@ -205,7 +206,7 @@
             <label for="display-style">Darstellung</label>
             <select id="display-style" class="select" onchange="saveDesign('style', this.value)">
                 <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
-                <option value="bvg_platform">BVG-Bahnsteig: 2 große Zeilen</option>
+                <option value="bvg_platform">BVG-Bahnsteig: 2 Zeilen</option>
                 <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
             </select>
             <div id="theme-row">
@@ -369,6 +370,9 @@
     async function loadStatus() {
         try {
             const r = await fetch('/api/status');
+            // An error answer (the device is locked for a moment) is not a
+            // status: what the page shows stays as it is until the next one.
+            if (!r.ok) return;
             statusData = await r.json();
             const adminRow = document.getElementById('admin-password-row');
             adminRow.classList.toggle('hidden', !statusData.needs_admin_password);
@@ -633,63 +637,132 @@
         document.getElementById('led-color-row').classList.toggle('hidden', !custom);
     }
 
-    // What the device uses, as it last confirmed. A change it does not take
-    // is undone on the page, so the controls never show something else.
+    // What the device uses, as it last confirmed, or null while the page
+    // does not know. Every control ends up showing this: a change the device
+    // does not take is undone on the page.
     let deviceDesign = null;
+    // Changes that wait to be sent or are on their way, per control, and how
+    // many were made at all.
+    const designPending = {};
+    let designChanges = 0;
+    const designBusy = () => Object.values(designPending).some(n => n > 0);
 
-    function showDeviceDesign() {
+    function noteDesignChange(key) {
+        designChanges++;
+        designPending[key] = (designPending[key] || 0) + 1;
+    }
+
+    // Without a key: all four controls.
+    function showDeviceDesign(key) {
         if (!deviceDesign) return;
-        document.getElementById('display-style').value = deviceDesign.style;
-        document.getElementById('display-theme').value = deviceDesign.theme;
-        document.getElementById('led-color').value = deviceDesign.led_color;
-        document.getElementById('blink-arriving').checked = deviceDesign.blink_arriving === '1';
+        const show = {
+            style: v => document.getElementById('display-style').value = v,
+            theme: v => document.getElementById('display-theme').value = v,
+            led_color: v => document.getElementById('led-color').value = v,
+            blink_arriving: v => document.getElementById('blink-arriving').checked = v === '1'
+        };
+        for (const k of key ? [key] : Object.keys(show)) show[k](deviceDesign[k]);
         updateDesignControls();
+    }
+
+    // The design from an answer to GET /api/settings. An answer that a change
+    // on the page has overtaken says nothing about that change; the device is
+    // asked again once the change is through (see sendDesign()).
+    function applyDeviceDesign(data, changesBefore) {
+        if (!(data.style && data.theme && data.led_color)) return;
+        if (designChanges !== changesBefore || designBusy()) return;
+        deviceDesign = {
+            style: data.style, theme: data.theme, led_color: data.led_color,
+            blink_arriving: data.blink_arriving ? '1' : '0'
+        };
+        showDeviceDesign();
+    }
+
+    async function loadDesign() {
+        const changesBefore = designChanges;
+        try {
+            const res = await fetch('/api/settings');
+            if (res.ok) applyDeviceDesign(await res.json(), changesBefore);
+        } catch(e) {}
     }
 
     let designMsgTimer = null;
-    function showDesignMsg(text, ok) {
+    let designErrorShownAt = null;  // while an error text is on the page
+    // `madeAt`: when the change that this is the answer to was made.
+    function showDesignMsg(text, ok, madeAt) {
+        // "Gespeichert" does not wipe out the reason why another change was
+        // refused, unless it answers a change made after that was shown.
+        if (ok && designErrorShownAt !== null && madeAt < designErrorShownAt) return;
         const msgEl = document.getElementById('design-msg');
         msgEl.innerHTML = '<div class="msg ' + (ok ? 'msg-success' : 'msg-error') + '">' + escHtml(text) + '</div>';
+        designErrorShownAt = ok ? null : performance.now();
         clearTimeout(designMsgTimer);
-        designMsgTimer = setTimeout(() => msgEl.innerHTML = '', ok ? 2500 : 5000);
+        designMsgTimer = setTimeout(() => {
+            msgEl.innerHTML = '';
+            designErrorShownAt = null;
+        }, ok ? 2500 : 5000);
     }
 
-    async function saveDesign(key, val) {
+    // Changes go to the device one after the other, in the order they were
+    // made on the page.
+    let designChain = Promise.resolve();
+    function saveDesign(key, val, noted, madeAt = performance.now()) {
+        if (!noted) noteDesignChange(key);
         updateDesignControls();
+        designChain = designChain.then(() => sendDesign(key, val, madeAt));
+    }
+
+    async function sendDesign(key, val, madeAt) {
         const reasons = {
             color_too_dark: 'Diese Farbe ist zu dunkel für die Anzeige.',
             bad_color: 'Diese Farbe kann die Anzeige nicht darstellen.'
         };
+        // A device that does not answer must not hold up the changes behind
+        // this one for ever.
+        const giveUp = new AbortController();
+        const giveUpTimer = setTimeout(() => giveUp.abort(), 10000);
         try {
             const res = await fetch('/api/settings', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: key + '=' + encodeURIComponent(val)
+                body: key + '=' + encodeURIComponent(val),
+                signal: giveUp.signal
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.ok) {
                 if (deviceDesign) deviceDesign[key] = val;
-                showDesignMsg('Gespeichert', true);
+                showDesignMsg('Gespeichert', true, madeAt);
                 // The display redraws within a fraction of a second.
                 setTimeout(loadPreview, 200);
             } else {
                 showDesignMsg(res.status === 429
                     ? 'Das Gerät ist nach falschen Anmeldeversuchen kurz gesperrt. Bitte gleich noch einmal versuchen.'
                     : (reasons[data.code] || 'Das Design konnte nicht gespeichert werden.'), false);
-                showDeviceDesign();
             }
         } catch(e) {
             showDesignMsg('Keine Verbindung zum Gerät.', false);
-            showDeviceDesign();
         }
+        clearTimeout(giveUpTimer);
+
+        // Once no newer change of this control is waiting, the control shows
+        // what the device uses: the new value, or the old one after a refusal.
+        if (--designPending[key] > 0) return;
+        if (deviceDesign) showDeviceDesign(key);
+        else if (!designBusy()) loadDesign();
     }
 
     // Some browsers report every colour the pointer passes while the colour
     // picker is open. Only the one it rests on is sent to the device.
     let colorTimer = null;
     function queueColor(val) {
+        if (colorTimer === null) noteDesignChange('led_color');
+        else designChanges++;
         clearTimeout(colorTimer);
-        colorTimer = setTimeout(() => saveDesign('led_color', val), 400);
+        const madeAt = performance.now();
+        colorTimer = setTimeout(() => {
+            colorTimer = null;
+            saveDesign('led_color', val, true, madeAt);
+        }, 400);
     }
 
     // ===== Live preview =====
@@ -751,11 +824,13 @@
         previewBusy = false;
     }
 
+    let settingsTries = 0;
     async function loadSettings() {
+        const changesBefore = designChanges;
         try {
             const res = await fetch('/api/settings');
             // An error answer has none of the settings in it.
-            if (!res.ok) return;
+            if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (data.dep_count) {
                 document.getElementById('dep-count').value = data.dep_count;
@@ -790,17 +865,15 @@
                 }
             });
             // Design
-            if (data.style && data.theme && data.led_color) {
-                deviceDesign = {
-                    style: data.style, theme: data.theme, led_color: data.led_color,
-                    blink_arriving: data.blink_arriving ? '1' : '0'
-                };
-                showDeviceDesign();
-            }
+            applyDeviceDesign(data, changesBefore);
             // Security — the password itself is never sent back by the device
             authCurrentlyEnabled = !!data.auth_enabled;
             document.getElementById('auth-enabled').checked = authCurrentlyEnabled;
-        } catch(e) {}
+        } catch(e) {
+            // Until the settings are here the page shows its own defaults,
+            // not what the device uses: ask again a few times.
+            if (++settingsTries < 5) setTimeout(loadSettings, 3000);
+        }
     }
 
     // Each filter checkbox saves itself independently, same as the other
@@ -873,6 +946,10 @@
             const data = await res.json();
             if (data.ok) {
                 msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
+                // Whether the display sleeps now is part of the status. The
+                // device takes a moment to switch, longer while it is busy.
+                setTimeout(loadStatus, 1500);
+                setTimeout(loadStatus, 5000);
             } else {
                 msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
             }

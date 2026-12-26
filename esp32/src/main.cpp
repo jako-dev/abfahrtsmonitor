@@ -1332,7 +1332,7 @@ void processPendingJob() {
     }
 
     // The display is not redrawn while the request below is under way.
-    if (jobType != JOB_FIRMWARE_UPDATE) showSteadyFrame();
+    showSteadyFrame();
 
     switch (jobType) {
         case JOB_STATION_SEARCH: runStationSearch(); break;
@@ -1702,9 +1702,11 @@ void parseDeparturesAppend(Stream& stream) {
         if (departureCount >= BVG_MAX_DEPARTURES) break;
 
         Departure& out = departures[departureCount];
-        out.lineName = d["line"]["name"].as<String>();
-        out.direction = d["direction"].as<String>();
-        out.product = d["line"]["product"].as<String>();
+        // A value the source left out or set to null is an empty text, not
+        // the word "null" (which is what as<String>() makes of it).
+        out.lineName = d["line"]["name"] | "";
+        out.direction = d["direction"] | "";
+        out.product = d["line"]["product"] | "";
         out.cancelled = d["cancelled"] | false;
         out.delaySeconds = d["delay"] | 0;
 

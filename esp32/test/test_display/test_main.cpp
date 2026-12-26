@@ -2,7 +2,9 @@
 // Run with:  pio test -e native
 #include <string.h>
 
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include <unity.h>
 
@@ -648,6 +650,22 @@ static void test_destination_never_runs_into_line_or_time() {
                                          "Schnellbus X11 Express über Flughafen"};
     static const int kMinutes[] = {-1, 0, 7, 28, 125, 1000};
 
+    // Besides the fixed texts one destination of every width from 13 to 120
+    // columns, so that every line and time meets one that just fits on a
+    // single line and one that just does not. In the wide font "W" takes 5
+    // columns, "'" 2 and "!" 1, each followed by one dark column.
+    std::vector<std::string> directions(std::begin(kDirections), std::end(kDirections));
+    for (int width = 13; width <= 120; width++) {
+        std::string text = "W";
+        int rest = width - 11;  // what goes between the first and the last "W"
+        while (rest >= 6 && rest != 7) { text += "W"; rest -= 6; }
+        while (rest >= 3 && rest != 4) { text += "'"; rest -= 3; }
+        while (rest >= 2) { text += "!"; rest -= 2; }
+        text += "W";
+        TEST_ASSERT_EQUAL_INT(width, textWidth(text.c_str(), kWide));
+        directions.push_back(text);
+    }
+
     for (Style style : kAllStyles) {
         const Settings s = settingsFor(style);
         for (const char* line : kLines) {
@@ -660,7 +678,8 @@ static void test_destination_never_runs_into_line_or_time() {
                     Frame bare;
                     renderDepartures(bare, s, &d, 1, kIdle);
 
-                    for (const char* direction : kDirections) {
+                    for (const std::string& text : directions) {
+                        const char* direction = text.c_str();
                         d.direction = direction;
                         Frame f;
                         renderDepartures(f, s, &d, 1, kIdle);

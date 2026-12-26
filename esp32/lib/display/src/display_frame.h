@@ -3,9 +3,10 @@
 // dependency, so everything that draws is unit tested on the host (see
 // test/test_display) and can be rendered to an image (tools/preview).
 //
-// The designs draw into a Frame; the firmware then copies only the pixels
-// that changed to the panel. Drawing straight to the panel meant clearing it
-// and redrawing it twenty times a second, which shows as flicker.
+// The designs draw into a Frame; the firmware then copies the pixels that
+// changed to the panel (and all of them every few seconds). Drawing straight
+// to the panel meant clearing it and redrawing it twenty times a second,
+// which shows as flicker.
 
 #include <stddef.h>
 #include <stdint.h>
