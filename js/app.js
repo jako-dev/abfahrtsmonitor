@@ -35,7 +35,7 @@
     // Longer than the double-tap time: the second tap of a double tap must
     // never meet a control that has just come up under the finger.
     const KIOSK_REVEAL_DELAY_MS = KIOSK_DOUBLE_TAP_MS + 50;
-    const KIOSK_REVEAL_GRACE_MS = 300;  // A control that has only just come up was not aimed at: it ignores clicks this long
+    const KIOSK_REVEAL_GRACE_MS = 300;  // What kiosk mode has only just moved under the finger was not aimed at: taps are ignored this long
     const KIOSK_EXIT_FALLBACK_MS = 300; // Leave kiosk mode anyway if the double tap's click never comes
     // The API's own maximum. Anything lower and a busy viewport comes back as
     // an arbitrary subset that differs on every poll — which looked like
@@ -104,7 +104,8 @@
     let kioskOpenTimer = null;      // Kiosk mode: what a click would open waits here (openUnlessLeavingKiosk)
     let kioskExitTimer = null;      // A double tap was seen; kiosk mode ends with its click (leaveKioskWithClick)
     let swallowClickUntil = 0;      // …and that click is dropped: until then, the next click does nothing
-    let kioskRevealedAt = -Infinity; // When a tap last brought the kiosk controls up
+    let kioskMovedAt = -Infinity;   // When kiosk mode last changed the page by itself (kioskPageMoved)
+    let kioskTouchStartedAt = 0;    // When the finger of the current tap came down
     let mapHasRoutes = false;
     // The box the vehicles on screen were actually fetched for. Panning away
     // from it is what makes the reload offer meaningful.
@@ -897,10 +898,6 @@
         // Escape takes back the last thing that was opened: kiosk mode, then
         // an open result list, then the settings panel.
         document.addEventListener('keydown', (e) => {
-            // Tab in kiosk mode is on its way to the header controls. Where
-            // they give up their place while hidden (no hover, styles.css),
-            // they have to be back before the focus can land on them.
-            if (e.key === 'Tab' && state.kioskMode) revealKioskControls(true);
             if (e.key !== 'Escape') return;
             if (state.kioskMode) {
                 exitKioskMode();
@@ -952,10 +949,11 @@
         window.addEventListener('click', (e) => {
             // A newer click replaces what an earlier one was about to open.
             clearTimeout(kioskOpenTimer);
-            // Two slow taps: the controls came up between them, and the
-            // second tap was on its way to the same spot before they did.
-            if (state.kioskMode && performance.now() - kioskRevealedAt < KIOSK_REVEAL_GRACE_MS &&
-                e.target instanceof Element && e.target.closest('.display-header')) {
+            // Kiosk mode has just moved the page (see kioskPageMoved). A
+            // finger never gets this far, its tap ends at touchend below;
+            // this is for a mouse or a pen.
+            if (performance.now() - kioskMovedAt < KIOSK_REVEAL_GRACE_MS &&
+                e.target instanceof Element && !e.target.closest('#settings-panel')) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
                 return;
@@ -968,17 +966,32 @@
                 clearTimeout(kioskExitTimer);
                 kioskExitTimer = null;
                 exitKioskMode();
+                kioskPageMoved();
             }
         }, true);
+
+        // A tap that began before the page moved, or right after, was aimed
+        // at what lay there before. Ending it at touchend takes all of it
+        // back: no mouse events, so no field takes the focus and brings the
+        // keyboard up, and no click.
+        document.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 1) kioskTouchStartedAt = performance.now();
+        }, { capture: true, passive: true });
+        document.addEventListener('touchend', (e) => {
+            if (!e.cancelable || kioskMovedAt <= kioskTouchStartedAt - KIOSK_REVEAL_GRACE_MS) return;
+            if (e.target instanceof Element && e.target.closest('#settings-panel')) return;
+            e.preventDefault();
+        }, { capture: true, passive: false });
 
         // A mouse or trackpad on a device whose own pointer is the finger (a
         // tablet with a trackpad attached). The stylesheet shows the controls
         // on hover only where hover is the main input, so here moving the
-        // mouse brings them back, at once: a move is not a press.
-        const noHover = window.matchMedia ? window.matchMedia('(hover: none)') : null;
+        // mouse brings them back, at once: a move is not a press. The query
+        // is the one styles.css hides the controls with.
+        const touchFirst = window.matchMedia ? window.matchMedia('(hover: none), (pointer: coarse)') : null;
         let lastMouseReveal = 0;
         document.addEventListener('pointermove', (e) => {
-            if (!state.kioskMode || e.pointerType !== 'mouse' || !noHover || !noHover.matches) return;
+            if (!state.kioskMode || e.pointerType !== 'mouse' || !touchFirst || !touchFirst.matches) return;
             if (e.timeStamp - lastMouseReveal < 1000 && document.body.classList.contains('kiosk-reveal')) return;
             lastMouseReveal = e.timeStamp;
             revealKioskControls(true);
@@ -2933,24 +2946,32 @@
         clearTimeout(kioskRevealTimer);
         clearTimeout(kioskRevealDelay);
         if (immediate) {
-            document.body.classList.add('kiosk-reveal');
+            setKioskReveal(true);
         } else {
             kioskRevealDelay = setTimeout(() => {
-                if (!state.kioskMode) return;
-                if (!document.body.classList.contains('kiosk-reveal')) kioskRevealedAt = performance.now();
-                document.body.classList.add('kiosk-reveal');
+                if (state.kioskMode) setKioskReveal(true);
             }, KIOSK_REVEAL_DELAY_MS);
         }
-        kioskRevealTimer = setTimeout(hideKioskControls, KIOSK_REVEAL_MS);
+        kioskRevealTimer = setTimeout(() => setKioskReveal(false), KIOSK_REVEAL_MS);
     }
 
-    /** The reveal is over, unless one of the controls holds the keyboard focus. */
-    function hideKioskControls() {
-        if (document.querySelector('.display-header :focus-visible')) {
-            kioskRevealTimer = setTimeout(hideKioskControls, KIOSK_REVEAL_MS);
-            return;
-        }
-        document.body.classList.remove('kiosk-reveal');
+    function setKioskReveal(on) {
+        if (document.body.classList.contains('kiosk-reveal') === on) return;
+        document.body.classList.toggle('kiosk-reveal', on);
+        kioskPageMoved();
+    }
+
+    /**
+     * Kiosk mode changes the page on a timer, a moment after the tap that
+     * asked for it: the controls come back and, without hover, push the board
+     * down; they go again; a tapped departure opens its trip. A second tap
+     * that is under way just then was aimed at what lay there before, and
+     * must not go to whatever has moved under the finger. So for a moment
+     * after each such change, taps do nothing (the touchend and click
+     * listeners in setupEventListeners).
+     */
+    function kioskPageMoved() {
+        kioskMovedAt = performance.now();
     }
 
     /**
@@ -2969,6 +2990,7 @@
         kioskExitTimer = setTimeout(() => {
             kioskExitTimer = null;
             exitKioskMode();
+            kioskPageMoved();
         }, KIOSK_EXIT_FALLBACK_MS);
     }
 
@@ -2979,8 +3001,14 @@
      */
     function openUnlessLeavingKiosk(open) {
         clearTimeout(kioskOpenTimer);
-        if (state.kioskMode) kioskOpenTimer = setTimeout(open, KIOSK_DOUBLE_TAP_MS);
-        else open();
+        if (!state.kioskMode) {
+            open();
+            return;
+        }
+        kioskOpenTimer = setTimeout(() => {
+            kioskPageMoved();
+            open();
+        }, KIOSK_DOUBLE_TAP_MS);
     }
 
     function showKioskHint() {

@@ -274,11 +274,11 @@ body[data-attribution="required"] .data-source { display: none; }
     body:not([data-view="single"]) .header-left,
     body[data-tabs="shown"]:not(.kiosk-mode) .header-left { order: 0; flex: 0 0 auto; }
 
-    /* Kiosk mode hides the controls but keeps their place, which here would
-       be an empty bar above the station name. They give the row up until a
-       tap calls them back. */
-    body.kiosk-mode:not(.kiosk-reveal) .view-switch,
-    body.kiosk-mode:not(.kiosk-reveal) .header-right { display: none; }
+    /* Kiosk mode at rest: styles.css takes the hidden controls out of the
+       layout. Here that leaves .header-right an empty box on the row above
+       the station name, and the row gap with it. Without a box of its own
+       there is no such row. */
+    body.kiosk-mode:not(.kiosk-reveal) .display-header:not(:has(:focus-visible)) .header-right { display: contents; }
 
     /* Map: the seven product chips get a row of their own and share it
        evenly; search, live toggle and the two buttons take the row below,

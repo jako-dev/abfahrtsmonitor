@@ -59,3 +59,36 @@ test('text fields are 16px where the pointer is a finger', () => {
     const touch = styles.slice(styles.indexOf('@media (pointer: coarse)'));
     assert.match(touch, /input\[type="text"\],[\s\S]*?font-size: max\(16px, 1rem\)/);
 });
+
+test('the stylesheets close every block they open', () => {
+    // One brace too many at the top level and the browser reads the rule
+    // after it as part of a broken one: a whole @media block goes missing,
+    // without an error anywhere and without any page looking wrong at once.
+    for (const file of ['css/styles.css', 'css/compact.css']) {
+        const css = read(file).replace(/\/\*[\s\S]*?\*\//g, '').replace(/"[^"\n]*"|'[^'\n]*'/g, '""');
+        let depth = 0;
+        let line = 1;
+        for (const ch of css) {
+            if (ch === '\n') line++;
+            else if (ch === '{') depth++;
+            else if (ch === '}') depth--;
+            assert.ok(depth >= 0, `${file}: a "}" closes nothing (near line ${line}, comments not counted)`);
+        }
+        assert.equal(depth, 0, `${file}: ${depth} block(s) left open`);
+    }
+});
+
+test('kiosk controls hidden on a touch screen stay in the tab order', () => {
+    // Where there is no hover the hidden controls give up their place. Done
+    // with display: none, a keyboard could not reach them any more.
+    const rule = styles.match(/body\.kiosk-mode:not\(\.kiosk-reveal\) \.display-header:not\(:has\(:focus-visible\)\) \.view-switch \{([^}]*)\}/);
+    assert.ok(rule, 'the rule that takes the hidden kiosk controls out of the layout is gone');
+    assert.match(rule[1], /position: absolute/);
+    assert.doesNotMatch(rule[1], /display:\s*none/);
+
+    // The stylesheet and app.js have to mean the same devices: there a mouse
+    // move is what brings the controls back.
+    const query = '(hover: none), (pointer: coarse)';
+    assert.ok(styles.includes(`@media ${query} {`), 'styles.css no longer hides the kiosk controls for touch-first devices');
+    assert.ok(read('js/app.js').includes(`matchMedia('${query}')`), 'app.js asks a different question than styles.css');
+});

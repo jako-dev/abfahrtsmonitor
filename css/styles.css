@@ -1484,10 +1484,29 @@ body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
 /* Hidden, the controls keep their place, so that nothing moves when a mouse
    comes over the page. Without hover nothing comes over the page: a tap calls
    them back, and until then their place is the board's. On a touch screen it
-   is a finger-sized row, and below 901px a whole second one. */
-@media (hover: none) {
-    body.kiosk-mode:not(.kiosk-reveal) .header-right .btn-icon,
-    body.kiosk-mode:not(.kiosk-reveal) .view-switch { display: none; }
+   is a finger-sized row, and below 901px a whole second one.
+
+   Out of the layout, but not display: none: they stay in the tab order, so a
+   keyboard still finds them, also when the focus comes in from outside (from
+   the page around a card). The focus on one of them ends this rule, and the
+   one above shows them. A browser without :has() drops the rule and the
+   controls keep their place.
+
+   "Or a coarse pointer": some phones report hover although a finger is all
+   they have. app.js asks the same question before a mouse move reveals. */
+@media (hover: none), (pointer: coarse) {
+    body.kiosk-mode:not(.kiosk-reveal) .display-header:not(:has(:focus-visible)) .header-right .btn-icon,
+    body.kiosk-mode:not(.kiosk-reveal) .display-header:not(:has(:focus-visible)) .view-switch {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        min-width: 0;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
 }
 
 .kiosk-exit-hint {
@@ -1706,7 +1725,7 @@ html[data-embedded] .station-tabs { overscroll-behavior: auto; }
     .fav-remove { align-self: stretch; display: flex; align-items: center; justify-content: center; min-width: 40px; padding: 0; }
 
     /* Map */
-    .map-filter { min-width: 40px; height: 40px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
+    .map-filter { min-width: 36px; height: 40px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
     .map-filters { gap: var(--space-2); }
     .map-live { min-height: 40px; }
     .map-reload-area { min-height: 44px; }
@@ -1722,11 +1741,11 @@ html[data-embedded] .station-tabs { overscroll-behavior: auto; }
     .settings-panel { --panel-width: calc(380px + var(--safe-left)); }
 }
 
-/* Up to 1023px that panel and a header of finger-sized controls leave the
-   title no room at all. While the panel is open the clock steps aside for it. */
-@media (pointer: coarse) and (min-width: 901px) and (max-width: 1023px) {
+/* That panel and a header of finger-sized controls leave the title less room
+   than it had, at 901px none at all. While the panel is open the clock steps
+   aside for it. */
+@media (pointer: coarse) and (min-width: 901px) and (max-width: 1439px) {
     .settings-panel.open ~ .display .clock { display: none; }
-}
 }
 
 /* Without hover, :hover is whatever was tapped last and stays lit until the
