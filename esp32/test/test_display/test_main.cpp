@@ -1,9 +1,12 @@
 // Host-side unit tests for the drawing code in lib/display.
 // Run with:  pio test -e native
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <unity.h>
@@ -85,7 +88,201 @@ static Settings settingsFor(Style style, Theme theme = Theme::Bvg) {
     return s;
 }
 
-static const Style kAllStyles[] = {Style::LedMatrix, Style::BvgPlatform, Style::BvgCompact};
+// Time zero (everything that blinks is lit), fresh data, clock not set.
+static const FrameState kIdle = {0, false};
+
+// The designs of the first hour, and the ones modelled on the displays of
+// other networks.
+static const Style kClassicStyles[] = {Style::LedMatrix, Style::BvgPlatform, Style::BvgCompact};
+static const Style kNetworkStyles[] = {Style::Vrr,      Style::Bogestra, Style::Schwebebahn,
+                                       Style::Kvb,      Style::Mvg,      Style::Hochbahn,
+                                       Style::Vgf,      Style::Db,       Style::SbahnBerlin,
+                                       Style::London};
+static const Style kAllStyles[] = {Style::LedMatrix, Style::BvgPlatform, Style::BvgCompact,
+                                   Style::Vrr,       Style::Bogestra,    Style::Schwebebahn,
+                                   Style::Kvb,       Style::Mvg,         Style::Hochbahn,
+                                   Style::Vgf,       Style::Db,          Style::SbahnBerlin,
+                                   Style::London};
+
+// What an LED shows where a design draws nothing: dark, or the design's
+// background colour.
+static Color paperOf(Style style) {
+    return rgb24(backgroundColor24(style));
+}
+
+// LEDs that show something other than the design's background.
+static int inkPixels(const Frame& f, Style style) {
+    const Color paper = paperOf(style);
+    int n = 0;
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++)
+            if (f.get(x, y) != paper) n++;
+    return n;
+}
+
+static int differingPixels(const Frame& a, const Frame& b) {
+    int n = 0;
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++)
+            if (a.get(x, y) != b.get(x, y)) n++;
+    return n;
+}
+
+// Looks for `text` the way a design draws it: all of its LEDs in one colour,
+// none of the LEDs between them in that colour, and two columns either side
+// of it free of that colour, so that "5 Min" is not found in "15 Min". Finds
+// light text on a dark panel as well as dark text on a light box. Searches
+// the rows from `minY` up to, not including, `maxY`.
+struct Found {
+    bool found = false;
+    int x = 0, y = 0;
+    Color ink = kBlack;
+    explicit operator bool() const { return found; }
+};
+
+static Found findShape(const Frame& f, const Frame& alone, int width, int height, int minY,
+                       int maxY) {
+    Found result;
+    if (width <= 0 || width > kWidth) return result;
+    for (int y0 = minY; y0 + height <= maxY; y0++) {
+        for (int x0 = 0; x0 + width <= kWidth; x0++) {
+            bool match = true, haveInk = false;
+            Color ink = kBlack;
+            for (int y = 0; y < height && match; y++) {
+                for (int x = 0; x < width && match; x++) {
+                    if (alone.get(x, y) == kBlack) continue;
+                    const Color c = f.get(x0 + x, y0 + y);
+                    if (!haveInk) {
+                        ink = c;
+                        haveInk = true;
+                    } else if (c != ink) {
+                        match = false;
+                    }
+                }
+            }
+            if (!match || !haveInk) continue;
+            for (int y = 0; y < height && match; y++) {
+                for (int x = -2; x < width + 2 && match; x++) {
+                    const bool inside = x >= 0 && x < width;
+                    if (inside && alone.get(x, y) != kBlack) continue;
+                    if (x0 + x < 0 || x0 + x >= kWidth) continue;
+                    if (f.get(x0 + x, y0 + y) == ink) match = false;
+                }
+            }
+            if (!match) continue;
+            result.found = true;
+            result.x = x0;
+            result.y = y0;
+            result.ink = ink;
+            return result;
+        }
+    }
+    return result;
+}
+
+static Found findText(const Frame& f, const char* text, TextStyle style, int minY = 0,
+                      int maxY = kHeight) {
+    Frame alone;
+    const int width = drawText(alone, text, 0, 0, 0xFFFF, style);
+    return findShape(f, alone, width, textHeight(style), minY, maxY);
+}
+
+// A clock time the way `db` writes it in its white box: an LED more on each
+// side of the colon than the font leaves. `x` is where the hours start.
+static Found findBoxedTime(const Frame& f, const char* hours, const char* minutes, int minY = 0,
+                           int maxY = kHeight) {
+    Frame alone;
+    int width = drawText(alone, hours, 0, 0, 0xFFFF, kWide) + 2;
+    width += drawText(alone, ":", width, 0, 0xFFFF, kWide) + 2;
+    width += drawText(alone, minutes, width, 0, 0xFFFF, kWide);
+    return findShape(f, alone, width, textHeight(kWide), minY, maxY);
+}
+
+// The same, for a text that has to be there.
+static Found mustFind(const Frame& f, const char* text, TextStyle style, int minY = 0,
+                      int maxY = kHeight) {
+    const Found result = findText(f, text, style, minY, maxY);
+    TEST_ASSERT_TRUE_MESSAGE(result.found, text);
+    return result;
+}
+
+// The colour most LEDs of the rows y0..y1 have: what the text there stands on.
+static Color paperOfRows(const Frame& f, int y0, int y1) {
+    std::vector<std::pair<Color, int>> counts;
+    for (int y = y0; y <= y1; y++) {
+        for (int x = 0; x < kWidth; x++) {
+            const Color c = f.get(x, y);
+            bool known = false;
+            for (auto& entry : counts) {
+                if (entry.first == c) {
+                    entry.second++;
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) counts.push_back({c, 1});
+        }
+    }
+    Color best = kBlack;
+    int most = -1;
+    for (const auto& entry : counts) {
+        if (entry.second > most) {
+            most = entry.second;
+            best = entry.first;
+        }
+    }
+    return best;
+}
+
+// A departure with the clock time it is expected at.
+static DepartureView depAt(const char* line, const char* direction, int minutes, int hour,
+                           int minute, const char* product = "subway") {
+    DepartureView d = dep(line, direction, minutes, product);
+    d.hasTime = true;
+    d.hour = (uint8_t)hour;
+    d.minute = (uint8_t)minute;
+    return d;
+}
+
+// A frame state whose clock is set. 2019-01-13 was a Sunday.
+static FrameState clockAt(int hour, int minute, uint32_t nowMs = 0, int weekday = 0, int day = 13,
+                          int month = 1, int year = 2019) {
+    FrameState state;
+    state.nowMs = nowMs;
+    state.clock.valid = true;
+    state.clock.hour = (uint8_t)hour;
+    state.clock.minute = (uint8_t)minute;
+    state.clock.weekday = (uint8_t)weekday;
+    state.clock.day = (uint8_t)day;
+    state.clock.month = (uint8_t)month;
+    state.clock.year = (uint16_t)year;
+    return state;
+}
+
+// The colon of the Wuppertal design's clock blinks whatever the settings
+// say. Dark here, so that two pictures can be compared apart from it.
+static void darkenClockColon(Frame& f, Style style) {
+    if (style == Style::Schwebebahn) f.fillRect(114, 13, 2, 6, kBlack);
+}
+
+// Destinations of every width from 13 to 120 columns, so that every line
+// and time meets one that just fits and one that just does not. In the wide
+// font "W" takes 5 columns, "'" 2 and "!" 1, each followed by one dark
+// column.
+static std::vector<std::string> destinationsOfEveryWidth() {
+    std::vector<std::string> directions;
+    for (int width = 13; width <= 120; width++) {
+        std::string text = "W";
+        int rest = width - 11;  // what goes between the first and the last "W"
+        while (rest >= 6 && rest != 7) { text += "W"; rest -= 6; }
+        while (rest >= 3 && rest != 4) { text += "'"; rest -= 3; }
+        while (rest >= 2) { text += "!"; rest -= 2; }
+        text += "W";
+        TEST_ASSERT_EQUAL_INT(width, textWidth(text.c_str(), kWide));
+        directions.push_back(text);
+    }
+    return directions;
+}
 static const Theme kAllThemes[] = {Theme::Bvg,  Theme::BvgWhite, Theme::Amber,
                                    Theme::Red, Theme::Green,    Theme::Custom};
 
@@ -276,7 +473,7 @@ static void test_big_text_is_twice_the_size() {
 static void test_measured_width_matches_drawn_width() {
     static const char* const kTexts[] = {"U7", "M41", "S+U Rathaus Spandau", "Königs Wusterhausen",
                                          "fällt aus", "12'", "ICE 578", "W", "il1"};
-    static const TextStyle kStyles[] = {kNarrow, kWide, kBig};
+    static const TextStyle kStyles[] = {kNarrow, kWide, kBig, kWideBold, kWideCaps, kWideBoldCaps};
     for (const char* text : kTexts) {
         for (TextStyle style : kStyles) {
             Frame f;
@@ -409,6 +606,19 @@ static void test_style_ids_round_trip() {
     TEST_ASSERT_EQUAL_STRING("led_matrix", styleId(Style::LedMatrix));
     TEST_ASSERT_EQUAL_STRING("bvg_platform", styleId(Style::BvgPlatform));
     TEST_ASSERT_EQUAL_STRING("bvg_compact", styleId(Style::BvgCompact));
+    TEST_ASSERT_EQUAL_STRING("vrr", styleId(Style::Vrr));
+    TEST_ASSERT_EQUAL_STRING("bogestra", styleId(Style::Bogestra));
+    TEST_ASSERT_EQUAL_STRING("schwebebahn", styleId(Style::Schwebebahn));
+    TEST_ASSERT_EQUAL_STRING("kvb", styleId(Style::Kvb));
+    TEST_ASSERT_EQUAL_STRING("mvg", styleId(Style::Mvg));
+    TEST_ASSERT_EQUAL_STRING("hochbahn", styleId(Style::Hochbahn));
+    TEST_ASSERT_EQUAL_STRING("vgf", styleId(Style::Vgf));
+    TEST_ASSERT_EQUAL_STRING("db", styleId(Style::Db));
+    TEST_ASSERT_EQUAL_STRING("sbahn_berlin", styleId(Style::SbahnBerlin));
+    TEST_ASSERT_EQUAL_STRING("london", styleId(Style::London));
+    // The numbers are not saved, but the first three are the designs every
+    // device already has: the default stays the first.
+    TEST_ASSERT_EQUAL_INT(0, (int)Style::LedMatrix);
     TEST_ASSERT_EQUAL_INT(kStyleCount, (int)(sizeof(kAllStyles) / sizeof(kAllStyles[0])));
 }
 
@@ -506,24 +716,99 @@ static void test_rows_per_design() {
     TEST_ASSERT_EQUAL_INT(3, rowsFor(Style::LedMatrix));
     TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::BvgPlatform));
     TEST_ASSERT_EQUAL_INT(3, rowsFor(Style::BvgCompact));
+    TEST_ASSERT_EQUAL_INT(4, rowsFor(Style::Vrr));
+    TEST_ASSERT_EQUAL_INT(3, rowsFor(Style::Bogestra));
+    TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::Schwebebahn));
+    TEST_ASSERT_EQUAL_INT(3, rowsFor(Style::Kvb));
+    TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::Mvg));
+    TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::Hochbahn));
+    TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::Vgf));
+    TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::Db));
+    TEST_ASSERT_EQUAL_INT(2, rowsFor(Style::SbahnBerlin));
+    TEST_ASSERT_EQUAL_INT(3, rowsFor(Style::London));
     // The firmware sizes its row buffer with kMaxRows.
     for (Style style : kAllStyles) {
         TEST_ASSERT_TRUE(rowsFor(style) >= 1 && rowsFor(style) <= kMaxRows);
     }
-    TEST_ASSERT_FALSE(isMonochrome(Style::LedMatrix));
-    TEST_ASSERT_TRUE(isMonochrome(Style::BvgPlatform));
-    TEST_ASSERT_TRUE(isMonochrome(Style::BvgCompact));
+    // A design number this firmware does not know is drawn as the default.
+    TEST_ASSERT_EQUAL_INT(rowsFor(Style::LedMatrix), rowsFor((Style)200));
+}
+
+// The colour theme belongs to the two one-colour BVG designs. Every other
+// design has the colours of its original.
+static void test_only_the_bvg_designs_use_the_theme() {
+    for (Style style : kAllStyles) {
+        const bool expected = style == Style::BvgPlatform || style == Style::BvgCompact;
+        TEST_ASSERT_EQUAL_MESSAGE(expected, usesTheme(style), styleId(style));
+    }
+    TEST_ASSERT_FALSE(usesTheme((Style)200));
+
+    const DepartureView rows[4] = {dep("U7", "Rudow", 0), dep("M41", "Sonnenallee", 12, "bus"),
+                                   dep("S41", "Ringbahn", 3, "suburban"), dep("RE1", "Potsdam", 30)};
+    for (Style style : kAllStyles) {
+        Settings bvg = settingsFor(style, Theme::Bvg);
+        Settings other = settingsFor(style, Theme::Custom);
+        other.customColor = 0x40E0FF;
+        Frame a, b;
+        renderDepartures(a, bvg, rows, 4, clockAt(19, 3));
+        renderDepartures(b, other, rows, 4, clockAt(19, 3));
+        TEST_ASSERT_EQUAL_MESSAGE(usesTheme(style), !sameFrame(a, b), styleId(style));
+        TEST_ASSERT_EQUAL_MESSAGE(usesTheme(style), textColor24(bvg) != textColor24(other),
+                                  styleId(style));
+    }
+}
+
+static void test_text_and_background_colours() {
+    TEST_ASSERT_EQUAL_HEX32(0xFFCC00, textColor24(settingsFor(Style::LedMatrix)));
+    TEST_ASSERT_EQUAL_HEX32(0xF0D722, textColor24(settingsFor(Style::BvgPlatform)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFA31A, textColor24(settingsFor(Style::BvgCompact, Theme::Amber)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFB000, textColor24(settingsFor(Style::Vrr)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFB000, textColor24(settingsFor(Style::Bogestra)));
+    TEST_ASSERT_EQUAL_HEX32(0xFF8A20, textColor24(settingsFor(Style::Schwebebahn)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, textColor24(settingsFor(Style::Kvb)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, textColor24(settingsFor(Style::Mvg)));
+    TEST_ASSERT_EQUAL_HEX32(0xFF1428, textColor24(settingsFor(Style::Hochbahn)));
+    TEST_ASSERT_EQUAL_HEX32(0xF5F02D, textColor24(settingsFor(Style::Vgf)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, textColor24(settingsFor(Style::Db)));
+    TEST_ASSERT_EQUAL_HEX32(0xFFFFFF, textColor24(settingsFor(Style::SbahnBerlin)));
+    TEST_ASSERT_EQUAL_HEX32(0xFF9A1E, textColor24(settingsFor(Style::London)));
+
+    const DepartureView rows[4] = {dep("U7", "Rudow", 3), dep("U8", "Wittenau", 12),
+                                   dep("U9", "Osloer Str.", 15), dep("U6", "Alt-Tegel", 20)};
+    for (Style style : kAllStyles) {
+        const Settings s = settingsFor(style);
+        const bool lit = style == Style::Mvg || style == Style::Db || style == Style::SbahnBerlin;
+        TEST_ASSERT_EQUAL_MESSAGE(lit, backgroundColor24(style) != 0, styleId(style));
+        // Text can be read: bright enough, and on a lit background a dark one.
+        TEST_ASSERT_TRUE_MESSAGE(isUsableLedColor(textColor24(s)), styleId(style));
+        if (lit) {
+            // A dim blue: it lights every LED of the panel.
+            const uint32_t ground = backgroundColor24(style);
+            const int r = (ground >> 16) & 0xFF, g = (ground >> 8) & 0xFF, b = ground & 0xFF;
+            TEST_ASSERT_TRUE_MESSAGE(b <= 0x80 && g <= 0x20 && r <= 0x20, styleId(style));
+        }
+        // The background fills the whole panel, with and without departures.
+        for (int count : {0, 1, rowsFor(style)}) {
+            Frame f;
+            renderDepartures(f, s, rows, count, kIdle);
+            if (lit) TEST_ASSERT_EQUAL_INT_MESSAGE(kWidth * kHeight, litPixels(f), styleId(style));
+            TEST_ASSERT_TRUE_MESSAGE(hasColor(f, paperOf(style)), styleId(style));
+        }
+    }
+    TEST_ASSERT_EQUAL_HEX32(0, backgroundColor24((Style)200));
 }
 
 // ===== designs =====
 
-// Time zero (everything that blinks is lit), fresh data.
-static const FrameState kIdle = {0, false};
 
 static void test_line_colours() {
     TEST_ASSERT_EQUAL_HEX32(0x528DBA, lineColor24("subway", "U7"));
     TEST_ASSERT_EQUAL_HEX32(0x528DBA, lineColor24("subway", "u7"));
     TEST_ASSERT_EQUAL_HEX32(0xA23B1E, lineColor24("suburban", "S41"));
+    // The three lines to the south east share their ochre.
+    for (const char* line : {"S45", "S46", "S47"}) {
+        TEST_ASSERT_EQUAL_HEX32(0xB4802F, lineColor24("suburban", line));
+    }
     TEST_ASSERT_EQUAL_HEX32(0xBE1414, lineColor24("tram", "M10"));   // by product
     TEST_ASSERT_EQUAL_HEX32(0x9B2790, lineColor24("bus", "M41"));
     TEST_ASSERT_EQUAL_HEX32(0xFFCC00, lineColor24("spaceship", "Z9"));
@@ -629,15 +914,26 @@ static void test_designs_show_their_number_of_rows() {
         renderDepartures(exact, s, rows, rowsFor(style), kIdle);
         TEST_ASSERT_TRUE_MESSAGE(sameFrame(all, exact), styleId(style));  // surplus ignored
 
+        // Nothing to show: no departure is drawn. What is left is dark, or
+        // what the design shows around its departures (a headline, a clock).
         renderDepartures(none, s, rows, 0, kIdle);
-        TEST_ASSERT_EQUAL_INT(0, litPixels(none));
         renderDepartures(null, s, nullptr, 3, kIdle);
-        TEST_ASSERT_EQUAL_INT(0, litPixels(null));
+        TEST_ASSERT_TRUE_MESSAGE(sameFrame(none, null), styleId(style));
+        TEST_ASSERT_TRUE_MESSAGE(inkPixels(none, style) < inkPixels(exact, style), styleId(style));
 
-        // One row fewer lights fewer LEDs: the last row really is drawn.
+        // One row fewer changes the picture: the last row really is drawn.
         Frame fewer;
         renderDepartures(fewer, s, rows, rowsFor(style) - 1, kIdle);
+        TEST_ASSERT_FALSE_MESSAGE(sameFrame(fewer, exact), styleId(style));
+    }
+    for (Style style : kClassicStyles) {
+        const Settings s = settingsFor(style);
+        Frame exact, fewer, none;
+        renderDepartures(exact, s, rows, rowsFor(style), kIdle);
+        renderDepartures(fewer, s, rows, rowsFor(style) - 1, kIdle);
+        renderDepartures(none, s, rows, 0, kIdle);
         TEST_ASSERT_TRUE(litPixels(fewer) < litPixels(exact));
+        TEST_ASSERT_EQUAL_INT(0, litPixels(none));
     }
 }
 
@@ -670,23 +966,13 @@ static void test_destination_never_runs_into_line_or_time() {
                                          "Schnellbus X11 Express über Flughafen"};
     static const int kMinutes[] = {-1, 0, 7, 28, 125, 1000};
 
-    // Besides the fixed texts one destination of every width from 13 to 120
-    // columns, so that every line and time meets one that just fits on a
-    // single line and one that just does not. In the wide font "W" takes 5
-    // columns, "'" 2 and "!" 1, each followed by one dark column.
+    // Besides the fixed texts one destination of every width, so that every
+    // line and time meets one that just fits on a single line and one that
+    // just does not.
     std::vector<std::string> directions(std::begin(kDirections), std::end(kDirections));
-    for (int width = 13; width <= 120; width++) {
-        std::string text = "W";
-        int rest = width - 11;  // what goes between the first and the last "W"
-        while (rest >= 6 && rest != 7) { text += "W"; rest -= 6; }
-        while (rest >= 3 && rest != 4) { text += "'"; rest -= 3; }
-        while (rest >= 2) { text += "!"; rest -= 2; }
-        text += "W";
-        TEST_ASSERT_EQUAL_INT(width, textWidth(text.c_str(), kWide));
-        directions.push_back(text);
-    }
+    for (const std::string& text : destinationsOfEveryWidth()) directions.push_back(text);
 
-    for (Style style : kAllStyles) {
+    for (Style style : kClassicStyles) {
         const Settings s = settingsFor(style);
         for (const char* line : kLines) {
             for (int minutes : kMinutes) {
@@ -721,7 +1007,7 @@ static void test_destination_never_runs_into_line_or_time() {
                         }
                         if (last < 0) continue;  // no room for any of it
                         // The dark columns each design keeps on both sides.
-                        const int gap = isMonochrome(style) ? 3 : 2;
+                        const int gap = style == Style::LedMatrix ? 2 : 3;
                         for (int x = first - gap; x <= last + gap; x++) {
                             TEST_ASSERT_FALSE_MESSAGE(columnLit(bare, x), what.c_str());
                         }
@@ -739,7 +1025,7 @@ static void test_destination_never_runs_into_line_or_time() {
 // another train.
 static void test_nine_character_line_names_are_drawn_whole() {
     static const char* const kLabels[] = {"WWWWWWWWW", "TGV 98765", "ICE 10056", "RE 123456"};
-    for (Style style : kAllStyles) {
+    for (Style style : kClassicStyles) {
         const Settings s = settingsFor(style);
         const TextStyle font = style == Style::LedMatrix ? kNarrow : kWide;
         // The matrix design draws the name one column into its badge.
@@ -783,7 +1069,7 @@ static void test_nine_character_line_names_are_drawn_whole() {
 }
 
 static void test_long_line_names_are_cut() {
-    for (Style style : kAllStyles) {
+    for (Style style : kClassicStyles) {
         const Settings s = settingsFor(style);
         const DepartureView shortLine[] = {dep("U7", "", 5)};
         const DepartureView longLine[] = {dep("Schnellbus X11 Express über Flughafen", "", 5)};
@@ -882,6 +1168,8 @@ static void test_arriving_row_blinks_when_enabled() {
         Frame steadyOn, steadyOff;
         renderDepartures(steadyOn, s, rows, 2, on);
         renderDepartures(steadyOff, s, rows, 2, off);
+        darkenClockColon(steadyOn, style);
+        darkenClockColon(steadyOff, style);
         TEST_ASSERT_TRUE_MESSAGE(sameFrame(steadyOn, steadyOff), "no blinking unless enabled");
 
         s.blinkArriving = true;
@@ -889,17 +1177,36 @@ static void test_arriving_row_blinks_when_enabled() {
         renderDepartures(blinkOn, s, rows, 2, on);
         renderDepartures(blinkOff, s, rows, 2, off);
         renderDepartures(blinkOnAgain, s, rows, 2, onAgain);
+        darkenClockColon(blinkOn, style);
+        darkenClockColon(blinkOff, style);
+        darkenClockColon(blinkOnAgain, style);
         TEST_ASSERT_TRUE(sameFrame(blinkOn, steadyOn));
         TEST_ASSERT_TRUE(sameFrame(blinkOnAgain, steadyOn));
-        TEST_ASSERT_TRUE(litPixels(blinkOff) < litPixels(blinkOn));
-        TEST_ASSERT_TRUE(litPixels(blinkOff) > 0);  // the other row stays
+        if (style == Style::Kvb) {
+            // Köln: the row's blue stripe stays while the row itself is dark.
+            const Color stripe = rgb24(0x0C1A50);
+            for (int y = 0; y < kHeight; y++) {
+                for (int x = 0; x < kWidth; x++) {
+                    if (y < 10) TEST_ASSERT_EQUAL_HEX16(stripe, blinkOff.get(x, y));
+                    else TEST_ASSERT_EQUAL_HEX16(blinkOn.get(x, y), blinkOff.get(x, y));
+                }
+            }
+            TEST_ASSERT_FALSE(sameFrame(blinkOn, blinkOff));
+            continue;
+        }
+        TEST_ASSERT_TRUE_MESSAGE(inkPixels(blinkOff, style) < inkPixels(blinkOn, style),
+                                 styleId(style));
+        TEST_ASSERT_TRUE(inkPixels(blinkOff, style) > 0);  // the other row stays
 
-        // Dark phase: only the first row is missing. Its place stays empty,
-        // the second row does not move up.
+        // Dark phase: only the first row is missing, or the words that say
+        // it is leaving. Its place stays empty, the second row does not move
+        // up.
+        const Color paper = paperOf(style);
         for (int y = 0; y < kHeight; y++) {
             for (int x = 0; x < kWidth; x++) {
-                if (blinkOff.get(x, y) != kBlack) {
-                    TEST_ASSERT_EQUAL_HEX16(blinkOn.get(x, y), blinkOff.get(x, y));
+                if (blinkOff.get(x, y) != paper) {
+                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(blinkOn.get(x, y), blinkOff.get(x, y),
+                                                    styleId(style));
                 }
             }
         }
@@ -918,7 +1225,9 @@ static void test_cancelled_and_unknown_rows_do_not_blink() {
             Frame a, b;
             renderDepartures(a, s, &d, 1, on);
             renderDepartures(b, s, &d, 1, off);
-            TEST_ASSERT_TRUE(sameFrame(a, b));
+            darkenClockColon(a, style);
+            darkenClockColon(b, style);
+            TEST_ASSERT_TRUE_MESSAGE(sameFrame(a, b), styleId(style));
         }
     }
 }
@@ -928,29 +1237,35 @@ static void test_stale_mark_blinks_in_the_corner() {
     // "fällt aus" of the platform design ends closest to the corner.
     for (int cancelledLast = 0; cancelledLast < 2; cancelledLast++) {
         for (Style style : kAllStyles) {
-            DepartureView rows[3] = {dep("U7", "Rudow", 3), dep("U8", "Wittenau", 12),
-                                     dep("U9", "Osloer Str.", 15)};
+            DepartureView rows[kMaxRows] = {dep("U7", "Rudow", 3), dep("U8", "Wittenau", 12),
+                                            dep("U9", "Osloer Str.", 15),
+                                            dep("U6", "Alt-Mariendorf", 21)};
             rows[rowsFor(style) - 1].cancelled = cancelledLast != 0;
             const Settings s = settingsFor(style);
-            Frame fresh, staleOn, staleOff;
-            renderDepartures(fresh, s, rows, 3, FrameState{0, false});
-            renderDepartures(staleOn, s, rows, 3, FrameState{0, true});
-            renderDepartures(staleOff, s, rows, 3, FrameState{500, true});
-            TEST_ASSERT_TRUE(sameFrame(fresh, staleOff));
+            Frame fresh, staleOn, freshLater, staleOff;
+            renderDepartures(fresh, s, rows, kMaxRows, FrameState{0, false});
+            renderDepartures(staleOn, s, rows, kMaxRows, FrameState{0, true});
+            renderDepartures(freshLater, s, rows, kMaxRows, FrameState{500, false});
+            renderDepartures(staleOff, s, rows, kMaxRows, FrameState{500, true});
+            TEST_ASSERT_TRUE_MESSAGE(sameFrame(freshLater, staleOff), styleId(style));
             TEST_ASSERT_FALSE(sameFrame(fresh, staleOn));
-            // The mark sits where no design draws anything else, with a dark
-            // column between it and the nearest text...
+            // The mark sits where no design draws anything else, with an
+            // empty column between it and the nearest text...
+            const Color paper = paperOf(style);
             for (int y = kHeight - 2; y < kHeight; y++) {
                 for (int x = kWidth - 3; x < kWidth; x++) {
-                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(kBlack, fresh.get(x, y), styleId(style));
+                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(paper, fresh.get(x, y), styleId(style));
                 }
                 for (int x = kWidth - 2; x < kWidth; x++) {
-                    TEST_ASSERT_TRUE(staleOn.get(x, y) != kBlack);
+                    TEST_ASSERT_TRUE(staleOn.get(x, y) != paper);
                 }
             }
             // ...and is the only difference.
-            TEST_ASSERT_EQUAL_INT(litPixels(fresh) + 4, litPixels(staleOn));
-            const Color expected = isMonochrome(style) ? rgb24(ledColor24(s)) : rgb(255, 0, 0);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(4, differingPixels(fresh, staleOn), styleId(style));
+            // Red on the colourful design, otherwise in the design's own
+            // colour, so that a one-colour display stays one.
+            const Color expected =
+                style == Style::LedMatrix ? rgb(255, 0, 0) : rgb24(textColor24(s));
             TEST_ASSERT_EQUAL_HEX16(expected, staleOn.get(kWidth - 1, kHeight - 1));
         }
     }
@@ -1004,16 +1319,49 @@ static void test_designs_survive_hostile_input() {
         const Settings s = settingsFor(style);
         for (const char* a : kNasty) {
             for (const char* b : kNasty) {
-                const DepartureView rows[3] = {dep(a, b, 0), dep(b, a, 5), dep(a, huge.c_str(), 150)};
+                const DepartureView rows[kMaxRows] = {dep(a, b, 0), dep(b, a, 5),
+                                                      dep(a, huge.c_str(), 150), dep(b, b, -1)};
                 Frame f;
-                renderDepartures(f, s, rows, 3, FrameState{0, true});
+                renderDepartures(f, s, rows, kMaxRows, FrameState{0, true});
+                TEST_ASSERT_TRUE(inkPixels(f, style) < kWidth * kHeight);
             }
         }
-        const DepartureView big[3] = {dep(huge.c_str(), huge.c_str(), 1),
-                                      dep(huge.c_str(), "", 22), dep("", huge.c_str(), 333)};
+        DepartureView big[kMaxRows] = {dep(huge.c_str(), huge.c_str(), 1),
+                                       dep(huge.c_str(), "", 22), dep("", huge.c_str(), 333),
+                                       dep(huge.c_str(), huge.c_str(), 2000000000)};
         Frame f;
-        renderDepartures(f, s, big, 3, kIdle);
+        renderDepartures(f, s, big, kMaxRows, kIdle);
         TEST_ASSERT_TRUE(litPixels(f) > 0);
+
+        // Numbers no clock or calendar has, and counts no design shows.
+        for (DepartureView& d : big) {
+            d.hasTime = true;
+            d.hour = 250;
+            d.minute = 199;
+            d.delaySeconds = -2000000000;
+        }
+        big[1].delaySeconds = 2000000000;
+        big[2].minutes = -2000000000;
+        FrameState odd;
+        odd.clock.valid = true;
+        odd.clock.hour = 255;
+        odd.clock.minute = 255;
+        odd.clock.weekday = 255;
+        odd.clock.day = 255;
+        odd.clock.month = 255;
+        odd.clock.year = 65535;
+        renderDepartures(f, s, big, kMaxRows, odd);
+        TEST_ASSERT_TRUE(inkPixels(f, style) < kWidth * kHeight);
+        TEST_ASSERT_TRUE(litPixels(f) > 0);
+        // More rows than the design has: the surplus is ignored. Fewer than
+        // none: the same picture as with none.
+        Frame surplus, negative, none;
+        renderDepartures(surplus, s, big, 100, odd);
+        TEST_ASSERT_TRUE(sameFrame(f, surplus));
+        renderDepartures(negative, s, big, -5, odd);
+        renderDepartures(none, s, big, 0, odd);
+        TEST_ASSERT_TRUE(sameFrame(none, negative));
+        TEST_ASSERT_TRUE(inkPixels(negative, style) < inkPixels(f, style));
     }
 }
 
@@ -1084,6 +1432,1514 @@ static void test_message_colour_follows_the_design() {
                             messageColor(settingsFor(Style::BvgPlatform, Theme::Amber)));
     TEST_ASSERT_EQUAL_HEX16(rgb24(0xFFFFFF),
                             messageColor(settingsFor(Style::BvgCompact, Theme::BvgWhite)));
+    // The other networks' designs: their own colour, whatever the theme. A
+    // status text stands on a dark panel, also where departures have a
+    // background.
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0xFFB000), messageColor(settingsFor(Style::Vrr, Theme::Green)));
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0xFF1428), messageColor(settingsFor(Style::Hochbahn)));
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0xFFFFFF), messageColor(settingsFor(Style::Mvg, Theme::Red)));
+    for (Style style : kAllStyles) {
+        const Settings s = settingsFor(style);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(rgb24(textColor24(s)), messageColor(s), styleId(style));
+    }
+}
+
+// ===== text styles of the network designs =====
+
+// Bold: every stroke one LED wider, and every glyph with it.
+static void test_bold_text_is_one_led_wider_per_glyph() {
+    TEST_ASSERT_EQUAL_INT(textWidth("A", kWide) + 1, textWidth("A", kWideBold));
+    TEST_ASSERT_EQUAL_INT(textWidth("Min", kWide) + 3, textWidth("Min", kWideBold));
+    TEST_ASSERT_EQUAL_INT(textWidth("Köln", kWide) + 4, textWidth("Köln", kWideBold));
+    TEST_ASSERT_EQUAL_INT(0, textWidth("", kWideBold));
+    TEST_ASSERT_EQUAL_INT(7, textHeight(kWideBold));
+
+    // The plain glyph and the same glyph one LED further right, nothing else.
+    for (const char* text : {"A", "i", "W", "ü", "1", "."}) {
+        Frame plain, shifted, bold;
+        drawText(plain, text, 0, 0, 0xFFFF, kWide);
+        drawText(shifted, text, 1, 0, 0xFFFF, kWide);
+        drawText(bold, text, 0, 0, 0xFFFF, kWideBold);
+        for (int y = 0; y < kHeight; y++) {
+            for (int x = 0; x < kWidth; x++) {
+                const bool expected = plain.get(x, y) != kBlack || shifted.get(x, y) != kBlack;
+                TEST_ASSERT_EQUAL_MESSAGE(expected, bold.get(x, y) != kBlack, text);
+            }
+        }
+    }
+    // Glyphs keep one dark column between them.
+    Frame f;
+    drawText(f, "HH", 0, 0, 0xFFFF, kWideBold);
+    TEST_ASSERT_TRUE(columnLit(f, 5));
+    TEST_ASSERT_FALSE(columnLit(f, 6));
+    TEST_ASSERT_TRUE(columnLit(f, 7));
+}
+
+static void test_caps_draw_lower_case_as_capitals() {
+    Frame lower, upper;
+    drawText(lower, "Köln Süd, äöü xyz 12", 0, 0, 0xFFFF, kWideCaps);
+    drawText(upper, "KÖLN SÜD, ÄÖÜ XYZ 12", 0, 0, 0xFFFF, kWide);
+    TEST_ASSERT_TRUE(sameFrame(lower, upper));
+    TEST_ASSERT_EQUAL_INT(textWidth("KÖLN SÜD", kWide), textWidth("Köln Süd", kWideCaps));
+    // "ß" has no capital in the font and stays.
+    Frame eszett, plain;
+    drawText(eszett, "ß", 0, 0, 0xFFFF, kWideCaps);
+    drawText(plain, "ß", 0, 0, 0xFFFF, kWide);
+    TEST_ASSERT_TRUE(sameFrame(eszett, plain));
+    // Bold capitals are both.
+    Frame boldCaps, boldUpper;
+    drawText(boldCaps, "Schlump", 0, 0, 0xFFFF, kWideBoldCaps);
+    drawText(boldUpper, "SCHLUMP", 0, 0, 0xFFFF, kWideBold);
+    TEST_ASSERT_TRUE(sameFrame(boldCaps, boldUpper));
+    // A cut text is cut by its width in capitals.
+    Frame cut;
+    const int width = drawTextFitted(cut, "bockenheimer warte", 60, 0, 0, 0xFFFF, kWideCaps);
+    TEST_ASSERT_TRUE(width <= 60);
+    TEST_ASSERT_TRUE(rightEdge(cut) < 60);
+}
+
+// ===== the designs of other networks =====
+
+// What a row can say about its time; the last entry stands for a cancelled
+// departure.
+static const int kCancelledState = -1000;
+static const int kTimeStates[] = {-1, 0, 1, 7, 12, 28, 105, 1000, kCancelledState};
+
+static DepartureView depInState(const char* line, const char* direction, int state) {
+    DepartureView d = dep(line, direction, state == kCancelledState ? 7 : state);
+    d.cancelled = state == kCancelledState;
+    return d;
+}
+
+static TextStyle lineStyleOf(Style style) {
+    if (style == Style::Kvb || style == Style::Mvg) return kNarrow;
+    if (style == Style::Vgf) return kWideCaps;
+    return kWide;
+}
+
+// Whatever the destination, the line and the state of a departure, in any
+// row: the destination changes nothing but its own place, and keeps two
+// empty columns to whatever stands left and right of it on its line.
+static void test_network_destinations_keep_clear_of_line_and_time() {
+    static const char* const kDirections[] = {
+        "S+U Rathaus Spandau",
+        "Sonnenallee/Baumschulenstr.",
+        "S Königs Wusterhausen über Flughafen BER Terminal 1-2",
+        "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z",
+        "Ä",
+    };
+    static const char* const kLines[] = {"", "U7", "M41", "RE66", "ICE 1578",
+                                         "Schnellbus X11 Express über Flughafen"};
+    static const int kMinutes[] = {-1, 0, 1, 7, 28, 125, 1000, kCancelledState};
+
+    std::vector<std::string> directions(std::begin(kDirections), std::end(kDirections));
+    for (const std::string& text : destinationsOfEveryWidth()) directions.push_back(text);
+
+    for (Style style : kNetworkStyles) {
+        const Settings s = settingsFor(style);
+        for (int clocked = 0; clocked < 2; clocked++) {
+            const FrameState state = clocked ? clockAt(23, 58, 0, 4, 31, 12, 2026) : kIdle;
+            for (int row = 0; row < rowsFor(style); row++) {
+                for (const char* line : kLines) {
+                    for (int minutes : kMinutes) {
+                        DepartureView rows[kMaxRows] = {dep("U1", "Vorher", 5), dep("U2", "Davor", 6),
+                                                        dep("U3", "Zuvor", 7), dep("U4", "Eher", 8)};
+                        DepartureView& d = rows[row];
+                        d = dep(line, "", minutes == kCancelledState ? 7 : minutes);
+                        d.cancelled = minutes == kCancelledState;
+                        if (clocked) {
+                            d.hasTime = true;
+                            d.hour = 23;
+                            d.minute = 59;
+                            d.delaySeconds = minutes == 28 ? 300 : 0;
+                        }
+
+                        // Without a destination: everything else on the panel.
+                        Frame bare;
+                        renderDepartures(bare, s, rows, row + 1, state);
+
+                        // With the clock set the fixed texts are enough.
+                        const size_t tried = clocked ? std::size(kDirections) : directions.size();
+                        for (size_t i = 0; i < tried; i++) {
+                            d.direction = directions[i].c_str();
+                            Frame f;
+                            renderDepartures(f, s, rows, row + 1, state);
+                            const std::string what = std::string(styleId(style)) + " / row " +
+                                                     std::to_string(row) + " / " + line + " / " +
+                                                     std::to_string(minutes) + " / " +
+                                                     d.direction;
+
+                            int x0 = kWidth, x1 = -1, y0 = kHeight, y1 = -1;
+                            for (int y = 0; y < kHeight; y++) {
+                                for (int x = 0; x < kWidth; x++) {
+                                    if (f.get(x, y) == bare.get(x, y)) continue;
+                                    if (x < x0) x0 = x;
+                                    if (x > x1) x1 = x;
+                                    if (y < y0) y0 = y;
+                                    if (y > y1) y1 = y;
+                                }
+                            }
+                            if (x1 < 0) continue;  // no room for any of it
+                            // One line of text, never more.
+                            TEST_ASSERT_TRUE_MESSAGE(y1 - y0 < 14, what.c_str());
+                            const Color paper = paperOfRows(bare, y0, y1);
+                            for (int y = y0; y <= y1; y++) {
+                                for (int x = x0 - 2; x <= x1 + 2; x++) {
+                                    if (x < 0 || x >= kWidth) continue;
+                                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(paper, bare.get(x, y),
+                                                                    what.c_str());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A label of nine characters is drawn whole in every row of every design,
+// whatever the row says about its time. The one exception: Wuppertal's short
+// rows have no room for it beside "fällt aus".
+static void test_network_designs_draw_nine_character_lines_whole() {
+    static const char* const kLabels[] = {"WWWWWWWWW", "TGV 98765", "ICE 10056", "RE 123456"};
+    for (Style style : kNetworkStyles) {
+        const Settings s = settingsFor(style);
+        for (int row = 0; row < rowsFor(style); row++) {
+            for (const char* label : kLabels) {
+                for (const char* direction : {"", "Hamburg-Altona"}) {
+                    for (int state : kTimeStates) {
+                        for (int clocked = 0; clocked < 2; clocked++) {
+                            DepartureView rows[kMaxRows] = {dep("U1", "A", 5), dep("U2", "B", 6),
+                                                            dep("U3", "C", 7), dep("U4", "D", 8)};
+                            rows[row] = depInState(label, direction, state);
+                            if (clocked) {
+                                rows[row].hasTime = true;
+                                rows[row].hour = 19;
+                                rows[row].minute = 15;
+                                rows[row].delaySeconds = state == 28 ? 300 : 0;
+                            }
+                            Frame f;
+                            renderDepartures(f, s, rows, row + 1, clocked ? clockAt(19, 3) : kIdle);
+                            const std::string what = std::string(styleId(style)) + " / " + label +
+                                                     " / " + std::to_string(state);
+                            if (style == Style::Schwebebahn && state == kCancelledState) continue;
+                            // Frankfurt writes capitals: the same label, as that
+                            // design draws it. findText() wants two dark columns
+                            // either side of it.
+                            TEST_ASSERT_TRUE_MESSAGE(findText(f, label, lineStyleOf(style)),
+                                                     what.c_str());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The line of a row, whatever its length, keeps two empty columns to what
+// stands beside it: the time, in a row without a destination. A line that
+// would not is cut ("RE 12345." beside Wuppertal's "fällt aus").
+//
+// Told from two pictures, with the line and without: what differs belongs to
+// the line (its letters, its box). Either the two columns right of all of it
+// are background, or, where the line stands in a box that is there without
+// it too, whatever else stands within two columns of one of its LEDs is the
+// background or that box.
+static void test_network_lines_keep_clear_of_the_time() {
+    static const char* const kLabels[] = {"U7",        "M41",       "ICE 578",
+                                          "WWWWWWWWW", "TGV 98765", "ICE 10056",
+                                          "RE 123456", "Bus SEV60", "Ersatzbus",
+                                          "Schnellbus X11 Express über Flughafen"};
+    for (Style style : kNetworkStyles) {
+        const Settings s = settingsFor(style);
+        for (int clocked = 0; clocked < 2; clocked++) {
+            const FrameState state = clocked ? clockAt(23, 58, 0, 4, 31, 12, 2026) : kIdle;
+            for (int row = 0; row < rowsFor(style); row++) {
+                for (const char* label : kLabels) {
+                    for (int minutes : kTimeStates) {
+                        // The rows above have lines of three characters and no
+                        // destination: nothing of theirs moves with this line.
+                        DepartureView rows[kMaxRows] = {dep("100", "", 5), dep("200", "", 6),
+                                                        dep("300", "", 7), dep("400", "", 8)};
+                        DepartureView& d = rows[row];
+                        d = depInState("", "", minutes);
+                        if (clocked) {
+                            d.hasTime = true;
+                            d.hour = 23;
+                            d.minute = 59;
+                            d.delaySeconds = minutes == 28 ? 300 : 0;
+                        }
+                        Frame bare, f;
+                        renderDepartures(bare, s, rows, row + 1, state);
+                        d.line = label;
+                        renderDepartures(f, s, rows, row + 1, state);
+                        const std::string what = std::string(styleId(style)) + " / row " +
+                                                 std::to_string(row) + " / " + label + " / " +
+                                                 std::to_string(minutes);
+
+                        int x1 = -1, y0 = kHeight, y1 = -1;
+                        for (int y = 0; y < kHeight; y++) {
+                            for (int x = 0; x < kWidth; x++) {
+                                if (f.get(x, y) == bare.get(x, y)) continue;
+                                if (x > x1) x1 = x;
+                                if (y < y0) y0 = y;
+                                if (y > y1) y1 = y;
+                            }
+                        }
+                        // Every design writes the line somewhere, on one line
+                        // of text.
+                        TEST_ASSERT_TRUE_MESSAGE(y1 >= 0, what.c_str());
+                        TEST_ASSERT_TRUE_MESSAGE(y1 - y0 < 14, what.c_str());
+                        const Color paper = paperOfRows(bare, y0, y1);
+                        bool clearRight = true, clearAround = true;
+                        for (int y = y0; y <= y1; y++) {
+                            for (int x = x1 + 1; x <= x1 + 2 && x < kWidth; x++) {
+                                if (f.get(x, y) != paper) clearRight = false;
+                            }
+                            for (int x = 0; x < kWidth; x++) {
+                                if (f.get(x, y) == bare.get(x, y)) continue;
+                                for (int dx : {-2, -1, 1, 2}) {
+                                    const int nx = x + dx;
+                                    if (nx < 0 || nx >= kWidth) continue;
+                                    if (f.get(nx, y) != bare.get(nx, y)) continue;  // the line's
+                                    const Color beside = f.get(nx, y);
+                                    if (beside != paper && beside != bare.get(x, y)) {
+                                        clearAround = false;
+                                    }
+                                }
+                            }
+                        }
+                        TEST_ASSERT_TRUE_MESSAGE(clearRight || clearAround, what.c_str());
+                    }
+                }
+            }
+        }
+    }
+}
+
+// "S+U Rathaus Spandau": the mark for the kind of station goes when the
+// destination does not fit with it, and stays when it does. In every design
+// and in both of its first rows.
+static void test_network_designs_drop_the_station_mark_when_room_is_short() {
+    for (Style style : kNetworkStyles) {
+        const Settings s = settingsFor(style);
+        for (int row = 0; row < 2; row++) {
+            bool kept = false, dropped = false, keptAfterDropped = false;
+            for (const std::string& body : destinationsOfEveryWidth()) {
+                const std::string marked = "S+U " + body;
+                DepartureView with[2] = {dep("U1", "Vorher", 5), dep("U2", "Davor", 6)};
+                DepartureView without[2] = {with[0], with[1]};
+                with[row] = dep("U7", marked.c_str(), 7);
+                without[row] = dep("U7", body.c_str(), 7);
+                Frame a, b;
+                renderDepartures(a, s, with, row + 1, kIdle);
+                renderDepartures(b, s, without, row + 1, kIdle);
+                if (sameFrame(a, b)) {
+                    dropped = true;
+                } else {
+                    kept = true;
+                    if (dropped) keptAfterDropped = true;
+                }
+            }
+            const std::string what = std::string(styleId(style)) + " / row " + std::to_string(row);
+            TEST_ASSERT_TRUE_MESSAGE(kept, what.c_str());
+            TEST_ASSERT_TRUE_MESSAGE(dropped, what.c_str());
+            // Once it is gone it stays gone for everything wider.
+            TEST_ASSERT_FALSE_MESSAGE(keptAfterDropped, what.c_str());
+        }
+    }
+}
+
+// A longer name is cut. It moves neither the time nor the other rows, and
+// leaves room for a destination.
+static void test_network_designs_cut_long_line_names() {
+    const char* const kLong = "Schnellbus X11 Express über Flughafen";
+    for (Style style : kNetworkStyles) {
+        const Settings s = settingsFor(style);
+        const DepartureView shortLine[] = {dep("U7", "", 5), dep("U8", "Wittenau", 9)};
+        const DepartureView longLine[] = {dep(kLong, "", 5), dep("U8", "Wittenau", 9)};
+        const DepartureView longLineTo[] = {dep(kLong, "Rom", 5), dep("U8", "Wittenau", 9)};
+        Frame a, b, c;
+        renderDepartures(a, s, shortLine, 2, kIdle);
+        renderDepartures(b, s, longLine, 2, kIdle);
+        renderDepartures(c, s, longLineTo, 2, kIdle);
+        TEST_ASSERT_FALSE_MESSAGE(sameFrame(a, b), styleId(style));
+        // Nothing right of the middle moved: not the time, not the clock.
+        for (int y = 0; y < kHeight; y++) {
+            for (int x = 70; x < kWidth; x++) {
+                TEST_ASSERT_EQUAL_HEX16_MESSAGE(a.get(x, y), b.get(x, y), styleId(style));
+            }
+        }
+        // The second row is where it was.
+        TEST_ASSERT_TRUE_MESSAGE(findText(b, "Wittenau", style == Style::Vgf ? kWideCaps : kWide),
+                                 styleId(style));
+        // The destination is still drawn, in one of the design's letterings.
+        // Wuppertal's design, which shares its width with a clock, has room
+        // for its first letter only.
+        bool found = false;
+        for (TextStyle lettering : {kWide, kWideCaps, kWideBold, kWideBoldCaps, kBig}) {
+            if (findText(c, "Rom", lettering)) found = true;
+        }
+        // Hamburg spaces out the letters of a short destination.
+        if (style == Style::Hochbahn) found = findText(c, "M", kWideBold, 0, 9).found;
+        TEST_ASSERT_FALSE_MESSAGE(sameFrame(b, c), styleId(style));
+        if (style != Style::Schwebebahn) TEST_ASSERT_TRUE_MESSAGE(found, styleId(style));
+    }
+}
+
+// The bottom right corner belongs to the mark for old data: three by three
+// LEDs that no design touches, whatever it shows.
+static void test_network_designs_keep_the_corner_free() {
+    const std::string wide(40, 'W');
+    static const int kMinutes[] = {-1, 0, 1, 9, 10, 99, 100, 1000};
+    for (Style style : kNetworkStyles) {
+        const Settings s = settingsFor(style);
+        const Color paper = paperOf(style);
+        for (int minutes : kMinutes) {
+            for (int variant = 0; variant < 6; variant++) {
+                DepartureView rows[kMaxRows];
+                for (int i = 0; i < kMaxRows; i++) {
+                    rows[i] = dep(variant & 1 ? "ICE 10056" : "U7", wide.c_str(), minutes);
+                    if (variant == 2) rows[i].cancelled = true;
+                    if (variant >= 3) rows[i] = depAt("RE 1", wide.c_str(), minutes, 23, 59);
+                    if (variant == 4) rows[i].delaySeconds = 900;
+                    if (variant == 5) rows[i].cancelled = true;
+                }
+                for (const FrameState& state : {kIdle, clockAt(23, 59, 0, 4, 31, 12, 2026)}) {
+                    Frame f;
+                    renderDepartures(f, s, rows, kMaxRows, state);
+                    for (int y = kHeight - 3; y < kHeight; y++) {
+                        for (int x = kWidth - 3; x < kWidth; x++) {
+                            TEST_ASSERT_EQUAL_HEX16_MESSAGE(paper, f.get(x, y), styleId(style));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Rhine-Ruhr: four rows, "sofort" and "6 Min" with the units in one column.
+static void test_vrr_design() {
+    const DepartureView rows[4] = {dep("U79", "Duisburg", 0), dep("707", "Unterrath", 6, "tram"),
+                                   dep("834", "Belsenplatz", 12, "bus"),
+                                   dep("U75", "Neuss Hbf", 105)};
+    const Settings s = settingsFor(Style::Vrr);
+    const Color amber = rgb24(0xFFB000);
+    Frame f;
+    renderDepartures(f, s, rows, 4, kIdle);
+    // One colour.
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_TRUE(f.get(x, y) == kBlack || f.get(x, y) == amber);
+
+    const int right = kWidth - 3;
+    const Found now = findText(f, "sofort", kWide, 0, 8);
+    TEST_ASSERT_TRUE(now);
+    TEST_ASSERT_EQUAL_INT(right, now.x + textWidth("sofort", kWide));
+    for (int row = 1; row < 4; row++) {
+        const Found unit = findText(f, "Min", kWide, row * 8, row * 8 + 8);
+        TEST_ASSERT_TRUE(unit);
+        TEST_ASSERT_EQUAL_INT(right - textWidth("Min", kWide), unit.x);
+        TEST_ASSERT_EQUAL_INT(row * 8, unit.y);
+    }
+    const Found six = findText(f, "6", kWide, 8, 16);
+    TEST_ASSERT_TRUE(six);
+    TEST_ASSERT_EQUAL_INT(right - textWidth("Min", kWide) - 2, six.x + textWidth("6", kWide));
+    TEST_ASSERT_TRUE(findText(f, "105", kWide, 24, 32));
+
+    // Lines at the left edge, destinations in one column.
+    TEST_ASSERT_EQUAL_INT(0, mustFind(f, "U79", kWide).x);
+    TEST_ASSERT_EQUAL_INT(0, mustFind(f, "707", kWide).x);
+    // The originals leave a wide gap after the line.
+    const int column = mustFind(f, "Duisburg", kWide).x;
+    TEST_ASSERT_EQUAL_INT(textWidth("U79", kWide) + 6, column);
+    TEST_ASSERT_EQUAL_INT(column, mustFind(f, "Unterrath", kWide).x);
+    TEST_ASSERT_EQUAL_INT(column, mustFind(f, "Belsenplatz", kWide).x);
+    TEST_ASSERT_EQUAL_INT(column, mustFind(f, "Neuss Hbf", kWide).x);
+
+    DepartureView other[2] = {dep("U79", "Duisburg", -1), dep("707", "Unterrath", 6, "tram")};
+    other[1].cancelled = true;
+    renderDepartures(f, s, other, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 0, 8));
+    TEST_ASSERT_TRUE(findText(f, "fällt aus", kWide, 8, 16));
+}
+
+// The destinations of a list start in one column, made for lines of two or
+// three characters. A longer line pushes its own destination to the right
+// and not the column of the others; a shorter one does not pull it left.
+static void test_list_designs_keep_their_destination_column() {
+    for (Style style : {Style::Vrr, Style::Bogestra, Style::Schwebebahn, Style::Vgf}) {
+        const Settings s = settingsFor(style);
+        const TextStyle lettering = style == Style::Vgf ? kWideCaps : kWide;
+        const DepartureView three[2] = {dep("U7", "Rudow", 5), dep("200", "Kiez", 9)};
+        const DepartureView longer[2] = {dep("U7", "Rudow", 5), dep("ICE 578", "Kiez", 9)};
+        const DepartureView two[2] = {dep("U7", "Rudow", 5), dep("U8", "Kiez", 9)};
+        const DepartureView one[2] = {dep("7", "Rudow", 5), dep("9", "Kiez", 9)};
+        Frame a, b, c, d;
+        renderDepartures(a, s, three, 2, kIdle);
+        renderDepartures(b, s, longer, 2, kIdle);
+        renderDepartures(c, s, two, 2, kIdle);
+        renderDepartures(d, s, one, 2, kIdle);
+        const int column = mustFind(a, "Rudow", lettering).x;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(column, mustFind(a, "Kiez", lettering).x, styleId(style));
+        // One blank or more after three characters.
+        TEST_ASSERT_TRUE_MESSAGE(column >= textWidth("200", lettering) + 4, styleId(style));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(column, mustFind(b, "Rudow", lettering).x, styleId(style));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(mustFind(b, "ICE 578", lettering).x +
+                                          textWidth("ICE 578", lettering) + 4,
+                                      mustFind(b, "Kiez", lettering).x, styleId(style));
+        const int narrow = mustFind(c, "Rudow", lettering).x;
+        TEST_ASSERT_TRUE_MESSAGE(narrow < column, styleId(style));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(narrow, mustFind(c, "Kiez", lettering).x, styleId(style));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(narrow, mustFind(d, "Rudow", lettering).x, styleId(style));
+        TEST_ASSERT_EQUAL_INT_MESSAGE(narrow, mustFind(d, "Kiez", lettering).x, styleId(style));
+    }
+}
+
+// Bochum: date and clock above a rule, then "in  3 Min" with "in" and "Min"
+// each in a column.
+static void test_bogestra_design() {
+    const DepartureView rows[3] = {dep("308", "Hattingen Mitte", 3, "tram"),
+                                   dep("U35", "Bochum Hbf", 12), dep("345", "Riemke", 0, "bus")};
+    const Settings s = settingsFor(Style::Bogestra);
+    const Color amber = rgb24(0xFFB000);
+    Frame f;
+    renderDepartures(f, s, rows, 3, clockAt(11, 31));
+
+    const Found date = findText(f, "Sonntag, 13.01.2019", kWide, 0, 7);
+    TEST_ASSERT_TRUE(date);
+    TEST_ASSERT_EQUAL_INT(0, date.x);
+    const Found clock = findText(f, "11:31", kWide, 0, 7);
+    TEST_ASSERT_TRUE(clock);
+    TEST_ASSERT_EQUAL_INT(kWidth, clock.x + textWidth("11:31", kWide));
+    // The rule: the whole width, dimmer than the text.
+    for (int x = 0; x < kWidth; x++) {
+        TEST_ASSERT_TRUE(f.get(x, 7) != kBlack && f.get(x, 7) != amber);
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 8));
+    }
+
+    const int right = kWidth - 3;
+    const int unitX = right - textWidth("Min", kWide);
+    const Found in3 = findText(f, "in", kWide, 9, 16), in12 = findText(f, "in", kWide, 17, 24);
+    TEST_ASSERT_TRUE(in3);
+    TEST_ASSERT_TRUE(in12);
+    TEST_ASSERT_EQUAL_INT(in3.x, in12.x);
+    TEST_ASSERT_EQUAL_INT(unitX, findText(f, "Min", kWide, 9, 16).x);
+    TEST_ASSERT_EQUAL_INT(unitX, findText(f, "Min", kWide, 17, 24).x);
+    TEST_ASSERT_EQUAL_INT(unitX - 2, findText(f, "3", kWide, 9, 16).x + textWidth("3", kWide));
+    TEST_ASSERT_EQUAL_INT(unitX - 2, findText(f, "12", kWide, 17, 24).x + textWidth("12", kWide));
+    const Found now = findText(f, "sofort", kWide, 25, 32);
+    TEST_ASSERT_TRUE(now);
+    TEST_ASSERT_EQUAL_INT(right, now.x + textWidth("sofort", kWide));
+    TEST_ASSERT_FALSE(findText(f, "in", kWide, 25, 32));
+
+    // Three digits push the "in" left instead of running into it.
+    const DepartureView far[1] = {dep("308", "Hattingen Mitte", 105, "tram")};
+    renderDepartures(f, s, far, 1, clockAt(11, 31));
+    const Found inFar = findText(f, "in", kWide, 9, 16);
+    TEST_ASSERT_TRUE(inFar);
+    TEST_ASSERT_TRUE(inFar.x < in3.x);
+    TEST_ASSERT_TRUE(findText(f, "105", kWide, 9, 16));
+
+    // A date that does not fit beside the clock is written shorter, never cut.
+    renderDepartures(f, s, rows, 3, clockAt(23, 59, 0, 4, 31, 12, 2026));
+    TEST_ASSERT_TRUE(findText(f, "Do, 31.12.26", kWide, 0, 7));
+    TEST_ASSERT_TRUE(findText(f, "23:59", kWide, 0, 7));
+    renderDepartures(f, s, rows, 3, clockAt(20, 15, 0, 5, 25, 12, 2026));
+    TEST_ASSERT_TRUE(findText(f, "Freitag, 25.12.2026", kWide, 0, 7));
+    renderDepartures(f, s, rows, 3, clockAt(20, 15, 0, 6, 26, 12, 2026));
+    TEST_ASSERT_TRUE(findText(f, "Samstag, 26.12.26", kWide, 0, 7));
+    // The date keeps its form all day. "11:11" is eight LEDs narrower than
+    // "20:00", and the year must not jump between "2028" and "28" as the
+    // clock runs: the room is measured against the widest clock time.
+    const int dateRoom = kWidth - textWidth("00:00", kWide) - 4;
+    for (int weekday = 0; weekday < 7; weekday++) {
+        Frame first;
+        bool haveFirst = false;
+        for (int hour : {0, 1, 11, 20, 23}) {
+            for (int minute : {0, 11, 19, 20, 48}) {
+                Frame g;
+                renderDepartures(g, s, rows, 3, clockAt(hour, minute, 0, weekday, 28, 8, 2028));
+                char clockText[8];
+                snprintf(clockText, sizeof(clockText), "%02d:%02d", hour, minute);
+                const int clockX = kWidth - textWidth(clockText, kWide);
+                TEST_ASSERT_EQUAL_INT(clockX, mustFind(g, clockText, kWide, 0, 7).x);
+                // Four dark columns or more between date and clock.
+                int dateRight = -1;
+                for (int x = 0; x < clockX; x++)
+                    for (int y = 0; y < 7; y++)
+                        if (g.get(x, y) != kBlack) dateRight = x;
+                TEST_ASSERT_TRUE(dateRight >= 0 && dateRight < dateRoom);
+                TEST_ASSERT_TRUE(clockX - 1 - dateRight >= 4);
+                TEST_ASSERT_TRUE(findText(g, "28.08.28", kWide, 0, 7) ||
+                                 findText(g, "28.08.2028", kWide, 0, 7));
+                if (!haveFirst) {
+                    first = g;
+                    haveFirst = true;
+                }
+                for (int x = 0; x < dateRoom; x++)
+                    for (int y = 0; y < 7; y++)
+                        TEST_ASSERT_EQUAL_HEX16(first.get(x, y), g.get(x, y));
+            }
+        }
+    }
+    // The full year wherever it fits beside any clock time.
+    renderDepartures(f, s, rows, 3, clockAt(0, 0, 0, 1, 28, 8, 2028));
+    TEST_ASSERT_TRUE(findText(f, "Montag, 28.08.2028", kWide, 0, 7));
+
+    // Clock not set: dashes, and no date.
+    renderDepartures(f, s, rows, 3, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "--:--", kWide, 0, 7));
+    for (int x = 0; x < 90; x++)
+        for (int y = 0; y < 7; y++) TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, y));
+}
+
+// Wuppertal: two rows with "3 min", a line down the panel and a big clock
+// whose colon blinks.
+static void test_schwebebahn_design() {
+    const DepartureView rows[2] = {dep("60", "Vohwinkel", 3, "suburban"),
+                                   dep("60", "Oberbarmen", 0, "suburban")};
+    const Settings s = settingsFor(Style::Schwebebahn);
+    const Color orange = rgb24(0xFF8A20);
+    Frame f;
+    renderDepartures(f, s, rows, 2, clockAt(19, 3));
+    for (int y = 0; y < kHeight; y++) {
+        TEST_ASSERT_EQUAL_HEX16(orange, f.get(99, y));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(97, y));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(98, y));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(100, y));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(101, y));
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_TRUE(f.get(x, y) == kBlack || f.get(x, y) == orange);
+    }
+    const Found unit = findText(f, "min", kWide, 0, 16);
+    TEST_ASSERT_TRUE(unit);
+    TEST_ASSERT_EQUAL_INT(97, unit.x + textWidth("min", kWide));
+    // Three dark LEDs before the unit: "3 min", as the original spaces it.
+    TEST_ASSERT_EQUAL_INT(97 - textWidth("min", kWide) - 3,
+                          findText(f, "3", kWide, 0, 16).x + textWidth("3", kWide));
+    TEST_ASSERT_TRUE(findText(f, "sofort", kWide, 16, 32));
+    TEST_ASSERT_EQUAL_INT(0, mustFind(f, "60", kWide, 0, 16).x);
+    const int column = mustFind(f, "Vohwinkel", kWide).x;
+    TEST_ASSERT_EQUAL_INT(textWidth("60", kWide) + 4, column);
+
+    // A stop of one line, as every stop of the suspension railway: no line,
+    // as on the original, and "Oberbarmen" fits beside "sofort".
+    FrameState oneLine = clockAt(19, 3);
+    oneLine.singleLine = true;
+    Frame g;
+    renderDepartures(g, s, rows, 2, oneLine);
+    TEST_ASSERT_FALSE(findText(g, "60", kWide));
+    TEST_ASSERT_EQUAL_INT(0, mustFind(g, "Vohwinkel", kWide).x);
+    const Found far = mustFind(g, "Oberbarmen", kWide, 16, 32);
+    const Found now = mustFind(g, "sofort", kWide, 16, 32);
+    TEST_ASSERT_EQUAL_INT(0, far.x);
+    TEST_ASSERT_EQUAL_INT(97, now.x + textWidth("sofort", kWide));
+    TEST_ASSERT_TRUE(now.x - (far.x + textWidth("Oberbarmen", kWide)) >= 3);
+    for (int x = 97; x < kWidth; x++)
+        for (int y = 0; y < kHeight; y++) TEST_ASSERT_EQUAL_HEX16(f.get(x, y), g.get(x, y));
+
+    // The clock: four digits, each five LEDs wide and ten high, with a gap
+    // for the colon, up to the edge of the panel. Nothing of it above, below
+    // or between the digits.
+    auto cell = [](const Frame& frame, int x0) {
+        int lit = 0;
+        for (int y = 11; y < 21; y++)
+            for (int x = x0; x < x0 + 5; x++)
+                if (frame.get(x, y) != kBlack) lit++;
+        return lit;
+    };
+    const int cells[4] = {102, 108, 117, 123};
+    for (int x0 : cells) TEST_ASSERT_TRUE(cell(f, x0) >= 20);
+    for (int x = 100; x < kWidth; x++) {
+        for (int y = 0; y < kHeight; y++) {
+            if (y >= 11 && y < 21) continue;
+            TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, y));
+        }
+    }
+    for (int y = 11; y < 21; y++) {
+        for (int x : {100, 101, 107, 113, 116, 122}) TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, y));
+    }
+    // Every digit has its own picture, the same one in every place, with
+    // strokes two LEDs wide: no LED of a digit stands alone in its row.
+    for (int a = 0; a < 10; a++) {
+        Frame one, other;
+        renderDepartures(one, s, rows, 2, clockAt(a, a * 11 % 60));
+        TEST_ASSERT_TRUE(cell(one, 102) >= 20);  // a leading zero is written
+        for (int b = a + 1; b < 10; b++) {
+            renderDepartures(other, s, rows, 2, clockAt(b, a * 11 % 60));
+            int differ = 0;
+            for (int y = 11; y < 21; y++)
+                for (int x = 108; x < 113; x++) differ += one.get(x, y) != other.get(x, y);
+            TEST_ASSERT_TRUE(differ >= 4);
+        }
+        Frame hours, minutes;
+        renderDepartures(hours, s, rows, 2, clockAt(a, 0));
+        renderDepartures(minutes, s, rows, 2, clockAt(0, a));
+        for (int y = 11; y < 21; y++) {
+            for (int x = 0; x < 5; x++) {
+                TEST_ASSERT_EQUAL_HEX16(hours.get(108 + x, y), minutes.get(123 + x, y));
+                if (hours.get(108 + x, y) == kBlack) continue;
+                const bool left = x > 0 && hours.get(108 + x - 1, y) != kBlack;
+                const bool right = x < 4 && hours.get(108 + x + 1, y) != kBlack;
+                TEST_ASSERT_TRUE(left || right);
+            }
+        }
+    }
+
+    // The four places show the time: each has the picture of its digit, the
+    // one the last place has at that minute.
+    auto sameCell = [](const Frame& a, int ax, const Frame& b, int bx) {
+        for (int y = 11; y < 21; y++)
+            for (int x = 0; x < 5; x++)
+                if (a.get(ax + x, y) != b.get(bx + x, y)) return false;
+        return true;
+    };
+    Frame digit[10];
+    for (int a = 0; a < 10; a++) renderDepartures(digit[a], s, rows, 2, clockAt(0, a));
+    static const int kTimes[][2] = {{19, 3}, {1, 0}, {23, 59}, {7, 40}, {10, 28}, {16, 55}, {0, 0}};
+    for (const auto& time : kTimes) {
+        Frame at;
+        renderDepartures(at, s, rows, 2, clockAt(time[0], time[1]));
+        TEST_ASSERT_TRUE(sameCell(at, 102, digit[time[0] / 10], 123));
+        TEST_ASSERT_TRUE(sameCell(at, 108, digit[time[0] % 10], 123));
+        TEST_ASSERT_TRUE(sameCell(at, 117, digit[time[1] / 10], 123));
+        TEST_ASSERT_TRUE(sameCell(at, 123, digit[time[1] % 10], 123));
+    }
+
+    // "fällt aus" takes half the row: a line of nine characters is cut in
+    // front of it, where it would otherwise run into the words.
+    DepartureView longLine[1] = {dep("Ersatzbus", "Vohwinkel", 7, "bus")};
+    longLine[0].cancelled = true;
+    Frame cut;
+    renderDepartures(cut, s, longLine, 1, clockAt(19, 3));
+    const Found words = mustFind(cut, "fällt aus", kWide, 0, 16);
+    TEST_ASSERT_EQUAL_INT(97, words.x + textWidth("fällt aus", kWide));
+    TEST_ASSERT_FALSE(findText(cut, "Ersatzbus", kWide));
+    int lineRight = -1;
+    for (int x = 0; x < words.x; x++)
+        for (int y = 0; y < 16; y++)
+            if (cut.get(x, y) != kBlack) lineRight = x;
+    TEST_ASSERT_TRUE(lineRight > 30);                 // most of the line is there
+    TEST_ASSERT_TRUE(words.x - 1 - lineRight >= 3);   // and stands apart
+
+    // The colon: lit for half a second, dark for the next, lit in a picture
+    // that has to stand for a while.
+    auto colon = [](const Frame& frame) {
+        int lit = 0;
+        for (int y = 11; y < 21; y++)
+            for (int x = 114; x < 116; x++)
+                if (frame.get(x, y) != kBlack) lit++;
+        return lit;
+    };
+    TEST_ASSERT_EQUAL_INT(8, colon(f));
+    Frame dark, held;
+    renderDepartures(dark, s, rows, 2, clockAt(19, 3, 500));
+    TEST_ASSERT_EQUAL_INT(0, colon(dark));
+    TEST_ASSERT_EQUAL_INT(8, differingPixels(f, dark));
+    FrameState steady = clockAt(19, 3, 500);
+    steady.steady = true;
+    renderDepartures(held, s, rows, 2, steady);
+    TEST_ASSERT_TRUE(sameFrame(f, held));
+
+    // Clock not set: a dash for each digit.
+    Frame unset;
+    renderDepartures(unset, s, rows, 2, kIdle);
+    for (int x0 : cells) {
+        TEST_ASSERT_EQUAL_INT(10, cell(unset, x0));
+        for (int x = x0; x < x0 + 5; x++) {
+            TEST_ASSERT_EQUAL_HEX16(orange, unset.get(x, 15));
+            TEST_ASSERT_EQUAL_HEX16(orange, unset.get(x, 16));
+        }
+    }
+}
+
+// Köln: white on black and dark blue rows, the line in a light box, and the
+// row of a tram that is leaving turned round.
+static void test_kvb_design() {
+    const DepartureView rows[3] = {dep("18", "Thielenbruch", 0, "tram"), dep("16", "Niehl", 4, "tram"),
+                                   dep("142", "Ubierring", 11, "bus")};
+    Settings s = settingsFor(Style::Kvb);
+    const Color white = rgb24(0xFFFFFF), stripe = rgb24(0x0C1A50), box = rgb24(0xDCE4F5),
+                light = rgb24(0x8A92AA);
+    Frame f;
+    renderDepartures(f, s, rows, 3, kIdle);
+
+    // First row: dark on light, "Sofort" with a capital.
+    int lightLeds = 0;
+    for (int y = 0; y < 10; y++)
+        for (int x = 0; x < kWidth; x++)
+            if (f.get(x, y) == light) lightLeds++;
+    TEST_ASSERT_TRUE(lightLeds > 900);
+    const Found now = findText(f, "Sofort", kWide, 0, 10);
+    TEST_ASSERT_TRUE(now);
+    TEST_ASSERT_EQUAL_HEX16(kBlack, now.ink);
+    TEST_ASSERT_EQUAL_INT(kWidth - 1, now.x + textWidth("Sofort", kWide));
+    TEST_ASSERT_EQUAL_HEX16(kBlack, findText(f, "Thielenbruch", kWide, 0, 10).ink);
+    TEST_ASSERT_EQUAL_HEX16(kBlack, findText(f, "18", kNarrow, 0, 10).ink);
+
+    // Its box is only an outline, with rounded corners.
+    for (int x = 1; x < 18; x++) {
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 0));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 8));
+    }
+    for (int y = 1; y < 8; y++) {
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(0, y));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(18, y));
+    }
+    TEST_ASSERT_EQUAL_HEX16(light, f.get(0, 0));
+    TEST_ASSERT_EQUAL_HEX16(light, f.get(1, 1));
+    TEST_ASSERT_EQUAL_HEX16(light, f.get(19, 4));
+
+    // Second row: on black, as on the photograph, where a black row follows
+    // the light one. The line dark in its light box.
+    for (int y = 10; y < 20; y++) TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(kWidth - 1, y));
+    const Found line = findText(f, "16", kNarrow, 10, 20);
+    TEST_ASSERT_TRUE(line);
+    TEST_ASSERT_EQUAL_HEX16(kBlack, line.ink);
+    TEST_ASSERT_EQUAL_HEX16(box, f.get(line.x - 1, line.y));
+    TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(0, 10));  // rounded corner
+    TEST_ASSERT_EQUAL_HEX16(box, f.get(1, 10));
+    const Found unit = findText(f, "Min", kWide, 10, 20);
+    TEST_ASSERT_TRUE(unit);
+    TEST_ASSERT_EQUAL_HEX16(white, unit.ink);
+    TEST_ASSERT_EQUAL_INT(kWidth - 1, unit.x + textWidth("Min", kWide));
+    TEST_ASSERT_EQUAL_INT(unit.x - 3, findText(f, "4", kWide, 10, 20).x + textWidth("4", kWide));
+    TEST_ASSERT_EQUAL_HEX16(white, findText(f, "Niehl", kWide, 10, 20).ink);
+
+    // Third row: on the dark blue stripe. A three-digit line fits its box.
+    // The stripe ends with the box, above the mark for old data.
+    TEST_ASSERT_EQUAL_HEX16(stripe, f.get(kWidth - 1, 25));
+    TEST_ASSERT_EQUAL_HEX16(stripe, f.get(0, 20));  // rounded corner
+    TEST_ASSERT_TRUE(findText(f, "142", kNarrow, 20, 30));
+    TEST_ASSERT_TRUE(findText(f, "Ubierring", kWide, 20, 30));
+    for (int x = 0; x < kWidth; x++) {
+        const Color bottom = f.get(x, 28);  // of the stripe, and of the box in it
+        TEST_ASSERT_TRUE(bottom == stripe || (x >= 1 && x < 18 && bottom == box));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 29));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 30));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 31));
+    }
+
+    // The destinations stand in one column, also on the row that is leaving:
+    // its wider outline does not push a line of three characters' destination
+    // away, and a longer line's by one LED only.
+    for (const char* name : {"1", "18", "M41", "SB40"}) {
+        const DepartureView leaving[1] = {dep(name, "Bensberg", 0, "tram")};
+        const DepartureView coming[1] = {dep(name, "Bensberg", 1, "tram")};
+        Frame a, b;
+        renderDepartures(a, s, leaving, 1, kIdle);
+        renderDepartures(b, s, coming, 1, kIdle);
+        const int moved = mustFind(a, "Bensberg", kWide, 0, 10).x - mustFind(b, "Bensberg", kWide, 0, 10).x;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(textWidth(name, kNarrow) > textWidth("000", kNarrow) ? 1 : 0, moved,
+                                      name);
+        // Two light LEDs, at least, between the outline and the destination.
+        const int start = mustFind(a, "Bensberg", kWide, 0, 10).x;
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(light, a.get(start - 1, 4), name);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(light, a.get(start - 2, 4), name);
+        if (textWidth(name, kNarrow) >= textWidth("000", kNarrow)) {
+            TEST_ASSERT_EQUAL_HEX16_MESSAGE(kBlack, a.get(start - 3, 4), name);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(22, mustFind(f, "Thielenbruch", kWide, 0, 10).x);
+    TEST_ASSERT_EQUAL_INT(22, mustFind(f, "Niehl", kWide, 10, 20).x);
+    TEST_ASSERT_EQUAL_INT(22, mustFind(f, "Ubierring", kWide, 20, 30).x);
+
+    // The stripes are there with fewer departures too, the first under a
+    // row that is not leaving: the panel keeps its look.
+    Frame one;
+    renderDepartures(one, s, rows + 1, 1, kIdle);
+    TEST_ASSERT_EQUAL_HEX16(stripe, one.get(kWidth - 1, 5));
+    TEST_ASSERT_EQUAL_HEX16(kBlack, one.get(60, 15));
+    TEST_ASSERT_EQUAL_HEX16(stripe, one.get(60, 25));
+
+    // The light row in the last place ends a row of LEDs earlier, above the
+    // mark for old data.
+    const DepartureView last[3] = {rows[1], rows[2], rows[0]};
+    renderDepartures(f, s, last, 3, kIdle);
+    TEST_ASSERT_EQUAL_HEX16(light, f.get(100, 28));
+    for (int x = 0; x < kWidth; x++) TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 29));
+
+    // Blinking takes the whole light row away: its stripe is what is left.
+    s.blinkArriving = true;
+    Frame off;
+    renderDepartures(off, s, rows, 3, FrameState{500, false});
+    for (int y = 0; y < 10; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_EQUAL_HEX16(stripe, off.get(x, y));
+}
+
+// München: white on blue, "Min." above a rule, bare minutes, the line in a
+// box of its colour.
+static void test_mvg_design() {
+    const DepartureView rows[2] = {dep("U3", "Moosach", 0), dep("U6", "Garching", 7)};
+    const Settings s = settingsFor(Style::Mvg);
+    const Color white = rgb24(0xFFFFFF), blue = rgb24(0x000070);
+    Frame f;
+    renderDepartures(f, s, rows, 2, kIdle);
+
+    const int right = kWidth - 2;
+    const Found head = findText(f, "Min.", kWide, 0, 8);
+    TEST_ASSERT_TRUE(head);
+    TEST_ASSERT_EQUAL_INT(right, head.x + textWidth("Min.", kWide));
+    TEST_ASSERT_EQUAL_HEX16(white, head.ink);
+    for (int x = 1; x < kWidth - 1; x++) TEST_ASSERT_EQUAL_HEX16(white, f.get(x, 8));
+    TEST_ASSERT_EQUAL_HEX16(blue, f.get(0, 8));
+    TEST_ASSERT_EQUAL_HEX16(blue, f.get(kWidth - 1, 8));
+    for (int x = 0; x < kWidth; x++) TEST_ASSERT_EQUAL_HEX16(blue, f.get(x, 9));
+
+    // A train that is leaving has 0 minutes. No unit in the rows.
+    const Found zero = findText(f, "0", kWide, 10, 20), seven = findText(f, "7", kWide, 20, 32);
+    TEST_ASSERT_TRUE(zero);
+    TEST_ASSERT_TRUE(seven);
+    TEST_ASSERT_EQUAL_INT(right, zero.x + textWidth("0", kWide));
+    TEST_ASSERT_EQUAL_INT(right, seven.x + textWidth("7", kWide));
+    TEST_ASSERT_FALSE(findText(f, "Min", kWide, 9, 32));
+    TEST_ASSERT_FALSE(findText(f, "sofort", kWide));
+
+    // The boxes in München's colours, the line in the narrow font.
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0xEC6725), f.get(1, 10));
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0x0065AE), f.get(1, 21));
+    TEST_ASSERT_EQUAL_HEX16(blue, f.get(0, 12));
+    // White on every one of München's line colours, as on the original, also
+    // on the orange of the U3.
+    TEST_ASSERT_EQUAL_HEX16(white, mustFind(f, "U3", kNarrow, 10, 20).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, mustFind(f, "U6", kNarrow, 20, 32).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, findText(f, "Moosach", kWide).ink);
+    TEST_ASSERT_TRUE(findText(f, "Garching", kWide));
+    for (const char* line : {"U1", "U2", "U4", "U5", "U7", "U8"}) {
+        const DepartureView one[1] = {dep(line, "Messestadt", 4)};
+        Frame g;
+        renderDepartures(g, s, one, 1, kIdle);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(white, mustFind(g, line, kNarrow, 10, 20).ink, line);
+    }
+    // Black only where white cannot be read: on the yellow of a line the
+    // design has no colour for.
+    const DepartureView odd[1] = {dep("X9", "Messestadt", 4, "spaceship")};
+    Frame light;
+    renderDepartures(light, s, odd, 1, kIdle);
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0xFFCC00), light.get(1, 10));
+    TEST_ASSERT_EQUAL_HEX16(kBlack, mustFind(light, "X9", kNarrow, 10, 20).ink);
+
+    // The boxes are equally wide and the destinations start in one column,
+    // as wide as a line of three characters needs. A longer line widens only
+    // its own box.
+    const int twoChars = 1 + textWidth("00", kNarrow) + 4 + 3;
+    const int threeChars = 1 + textWidth("000", kNarrow) + 4 + 3;
+    TEST_ASSERT_EQUAL_INT(twoChars, mustFind(f, "Moosach", kWide).x);
+    TEST_ASSERT_EQUAL_INT(twoChars, mustFind(f, "Garching", kWide).x);
+    // Never narrower than two characters: lines of one character get the
+    // same box, the digit in its middle.
+    const DepartureView single[2] = {dep("1", "Garching", 7), dep("7", "Giesing", 9)};
+    Frame ones;
+    renderDepartures(ones, s, single, 2, kIdle);
+    TEST_ASSERT_EQUAL_INT(twoChars, mustFind(ones, "Garching", kWide).x);
+    TEST_ASSERT_EQUAL_INT(twoChars, mustFind(ones, "Giesing", kWide).x);
+    const Found digit = mustFind(ones, "7", kNarrow, 20, 32);
+    const int before = digit.x - 1;
+    const int after = (twoChars - 3) - (digit.x + textWidth("7", kNarrow));
+    TEST_ASSERT_TRUE(before > 0 && after > 0 && abs(before - after) <= 1);
+    const DepartureView mixed[2] = {dep("U6", "Garching", 7), dep("150", "Giesing", 9, "bus")};
+    renderDepartures(light, s, mixed, 2, kIdle);
+    TEST_ASSERT_EQUAL_INT(threeChars, mustFind(light, "Garching", kWide).x);
+    TEST_ASSERT_EQUAL_INT(threeChars, mustFind(light, "Giesing", kWide).x);
+    const Color u6 = rgb24(0x0065AE), bus = rgb24(0x9B2790);
+    for (int x = 1; x < threeChars - 3; x++) {
+        TEST_ASSERT_TRUE(light.get(x, 10) == u6);
+        TEST_ASSERT_TRUE(light.get(x, 21) == bus);
+    }
+    TEST_ASSERT_EQUAL_HEX16(blue, light.get(threeChars - 3, 10));
+    // The shorter name stands in the middle of its box.
+    const Found centred = mustFind(light, "U6", kNarrow, 10, 20);
+    TEST_ASSERT_TRUE(abs((centred.x - 1) - (threeChars - 3 - centred.x - textWidth("U6", kNarrow))) <= 1);
+    const DepartureView longer[2] = {dep("U6", "Garching", 7), dep("ICE 578", "Kiel", 9, "express")};
+    renderDepartures(light, s, longer, 2, kIdle);
+    TEST_ASSERT_EQUAL_INT(threeChars, mustFind(light, "Garching", kWide).x);
+    TEST_ASSERT_EQUAL_INT(1 + textWidth("ICE 578", kNarrow) + 4 + 3, mustFind(light, "Kiel", kWide).x);
+    // The column does not move while a row blinks.
+    Settings blinking = s;
+    blinking.blinkArriving = true;
+    const DepartureView leaving[2] = {dep("U6", "Garching", 7), dep("150", "Giesing", 0, "bus")};
+    renderDepartures(light, blinking, leaving, 2, FrameState{500, false});
+    TEST_ASSERT_FALSE(findText(light, "Giesing", kWide));
+    TEST_ASSERT_EQUAL_INT(threeChars, mustFind(light, "Garching", kWide).x);
+
+    TEST_ASSERT_EQUAL_HEX32(0x52822F, lineColorMvg24("subway", "U1"));
+    TEST_ASSERT_EQUAL_HEX32(0xC20831, lineColorMvg24("subway", "U2"));
+    TEST_ASSERT_EQUAL_HEX32(0xEC6725, lineColorMvg24("subway", "U3"));
+    TEST_ASSERT_EQUAL_HEX32(0x00A984, lineColorMvg24("subway", "U4"));
+    TEST_ASSERT_EQUAL_HEX32(0xBC7A00, lineColorMvg24("subway", "U5"));
+    TEST_ASSERT_EQUAL_HEX32(0x0065AE, lineColorMvg24("subway", "U6"));
+    TEST_ASSERT_EQUAL_HEX32(0x52822F, lineColorMvg24("subway", "U7"));
+    TEST_ASSERT_EQUAL_HEX32(0xC20831, lineColorMvg24("subway", "U8"));
+    // Anything else has the colour of its kind of vehicle. Berlin's colours
+    // stay out of it: München has an S1 and an S8 of its own.
+    TEST_ASSERT_EQUAL_HEX32(lineColor24("bus", "58"), lineColorMvg24("bus", "58"));
+    TEST_ASSERT_EQUAL_HEX32(0x0060AA, lineColorMvg24("subway", "U9"));
+    for (const char* line : {"S1", "S2", "S3", "S7", "S8", "S41", "S20"}) {
+        TEST_ASSERT_EQUAL_HEX32_MESSAGE(0x008D4F, lineColorMvg24("suburban", line), line);
+    }
+    TEST_ASSERT_EQUAL_HEX32(lineColor24(nullptr, nullptr), lineColorMvg24(nullptr, nullptr));
+    TEST_ASSERT_EQUAL_HEX32(lineColor24("subway", ""), lineColorMvg24("subway", ""));
+    TEST_ASSERT_EQUAL_HEX32(lineColor24("subway", "U30"), lineColorMvg24("subway", "U30"));
+
+    DepartureView other[2] = {dep("U3", "Moosach", -1), dep("U6", "Garching", 7)};
+    other[1].cancelled = true;
+    renderDepartures(f, s, other, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 10, 20));
+    TEST_ASSERT_TRUE(findText(f, "fällt aus", kWide, 20, 32));
+}
+
+// Hamburg: one train with its destination in bold capitals between the box
+// of its line and two green rules, the train after it between the rules.
+static void test_hochbahn_design() {
+    Settings s = settingsFor(Style::Hochbahn);
+    const Color red = rgb24(0xFF1428), green = rgb24(0x78D214), boxColor = rgb24(0xFF3C14),
+                thin = rgb24(0xFF5A1E);
+    const DepartureView rows[2] = {dep("U3", "Barmbek", 5), dep("U1", "Ohlsdorf", 9)};
+    Frame f;
+    renderDepartures(f, s, rows, 2, kIdle);
+    const int boxEnd = textWidth("U3", kWide) + 4;
+    for (int x = 0; x < kWidth; x++) {
+        TEST_ASSERT_EQUAL_HEX16(green, f.get(x, 10));
+        TEST_ASSERT_EQUAL_HEX16(green, f.get(x, 22));
+        // The box of the line stands on the upper rule, as on the original.
+        TEST_ASSERT_EQUAL_HEX16(x < boxEnd ? boxColor : kBlack, f.get(x, 9));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 11));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 21));
+        TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, 23));
+    }
+    // The line: dark in a filled box.
+    const Found line = findText(f, "U3", kWide, 0, 9);
+    TEST_ASSERT_TRUE(line);
+    TEST_ASSERT_EQUAL_HEX16(kBlack, line.ink);
+    TEST_ASSERT_EQUAL_HEX16(boxColor, f.get(0, 0));
+    // A short destination: bold capitals with their letters spaced out,
+    // centred in what the box leaves.
+    int first = kWidth, last = -1;
+    for (int x = 0; x < kWidth; x++) {
+        for (int y = 0; y < 9; y++) {
+            if (f.get(x, y) != red) continue;
+            if (x < first) first = x;
+            if (x > last) last = x;
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(textWidth("BARMBEK", kWideBold) + 6 * 3, last - first + 1);
+    TEST_ASSERT_TRUE(first - (boxEnd + 3) >= 12);
+    TEST_ASSERT_TRUE(abs((first - (boxEnd + 3)) - (kWidth - 1 - last)) <= 1);
+    TEST_ASSERT_TRUE(findText(f, "B", kWideBold, 0, 9));
+    TEST_ASSERT_FALSE(findText(f, "BARMBEK", kWideBold, 0, 9));
+    // When it leaves: green, ending a tenth of the panel short of the edge.
+    const Found when = findText(f, "in 5 Minuten", kWide, 23, 32);
+    TEST_ASSERT_TRUE(when);
+    TEST_ASSERT_EQUAL_HEX16(green, when.ink);
+    TEST_ASSERT_EQUAL_INT(116, when.x + textWidth("in 5 Minuten", kWide));
+    // The train after it, in thinner letters between the rules.
+    const Found next = findText(f, "Ohlsdorf", kWide, 11, 22);
+    TEST_ASSERT_TRUE(next);
+    TEST_ASSERT_EQUAL_HEX16(thin, next.ink);
+    TEST_ASSERT_EQUAL_INT(0, findText(f, "U1", kWide, 11, 22).x);
+    const Found unit = findText(f, "Min", kWide, 11, 22);
+    TEST_ASSERT_EQUAL_INT(kWidth, unit.x + textWidth("Min", kWide));
+    // A blank between number and unit: "9 Min", not "9Min".
+    TEST_ASSERT_EQUAL_INT(unit.x - 3, findText(f, "9", kWide, 11, 22).x + textWidth("9", kWide));
+
+    // Longer destinations: bold without the spacing, then thin capitals
+    // where they save the whole name. Each centred as long as it fits. One
+    // that is too long even for the thin letters stays bold and is cut.
+    const int roomLeft = textWidth("U1", kWide) + 4 + 3;
+    const DepartureView bold[1] = {dep("U1", "Niendorf Nord", 1)};
+    renderDepartures(f, s, bold, 1, kIdle);
+    const Found boldDest = mustFind(f, "NIENDORF NORD", kWideBold, 0, 9);
+    TEST_ASSERT_EQUAL_INT((kWidth - roomLeft - textWidth("NIENDORF NORD", kWideBold)) / 2,
+                          boldDest.x - roomLeft);
+    TEST_ASSERT_TRUE(findText(f, "in 1 Minute", kWide, 23, 32));
+    const DepartureView capitals[1] = {dep("U1", "Norderstedt Mitte", 1)};
+    renderDepartures(f, s, capitals, 1, kIdle);
+    const Found thinDest = mustFind(f, "NORDERSTEDT MITTE", kWide, 0, 9);
+    TEST_ASSERT_EQUAL_HEX16(red, thinDest.ink);
+    TEST_ASSERT_EQUAL_INT((kWidth - roomLeft - textWidth("NORDERSTEDT MITTE", kWide)) / 2,
+                          thinDest.x - roomLeft);
+    const DepartureView plain[1] = {dep("U1", "Wandsbek-Gartenstadt", 0)};
+    renderDepartures(f, s, plain, 1, kIdle);
+    TEST_ASSERT_TRUE(textWidth("WANDSBEK-GARTENSTADT", kWide) > kWidth - roomLeft);
+    TEST_ASSERT_FALSE(findText(f, "WANDSBEK-GARTENSTADT", kWide, 0, 9));
+    Frame boldCut;
+    drawTextFitted(boldCut, "WANDSBEK-GARTENSTADT", kWidth - roomLeft, roomLeft, 1, red, kWideBold);
+    int reds = 0, firstRed = kWidth;
+    for (int x = 0; x < kWidth; x++) {
+        for (int y = 0; y < 9; y++) {
+            if (x >= roomLeft) TEST_ASSERT_EQUAL_HEX16(boldCut.get(x, y), f.get(x, y));
+            if (f.get(x, y) != red) continue;
+            reds++;
+            if (x < firstRed) firstRed = x;
+        }
+    }
+    TEST_ASSERT_TRUE(reds > 100);
+    TEST_ASSERT_EQUAL_INT(roomLeft, firstRed);
+    // "ß" is written as "SS": the font has no capital for it, and the small
+    // one reads as a B between bold capitals.
+    const DepartureView eszett[1] = {dep("U1", "Großhansdorf", 4)};
+    renderDepartures(f, s, eszett, 1, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "GROSSHANSDORF", kWideBold, 0, 9));
+    TEST_ASSERT_TRUE(findText(f, "in 4 Minuten", kWide, 23, 32));
+    // The mark for the kind of station goes before the bold letters do.
+    const char* const kMarked = "S+U Rathaus Spandau";
+    TEST_ASSERT_TRUE(textWidth(kMarked, kWideBoldCaps) > kWidth - roomLeft);
+    TEST_ASSERT_TRUE(textWidth("Rathaus Spandau", kWideBoldCaps) <= kWidth - roomLeft);
+    const DepartureView marked[1] = {dep("U1", kMarked, 4)};
+    renderDepartures(f, s, marked, 1, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "RATHAUS SPANDAU", kWideBold, 0, 9));
+    renderDepartures(f, s, plain, 1, kIdle);
+    const Found leaving = findText(f, "fährt sofort", kWide, 23, 32);
+    TEST_ASSERT_TRUE(leaving);
+    TEST_ASSERT_EQUAL_INT(116, leaving.x + textWidth("fährt sofort", kWide));
+
+    // Only those words blink: the display has nothing else to show.
+    s.blinkArriving = true;
+    Frame on, off;
+    renderDepartures(on, s, plain, 1, FrameState{0, false});
+    renderDepartures(off, s, plain, 1, FrameState{500, false});
+    TEST_ASSERT_TRUE(sameFrame(on, f));
+    TEST_ASSERT_FALSE(findText(off, "fährt sofort", kWide, 23, 32));
+    for (int y = 0; y < 23; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_EQUAL_HEX16(on.get(x, y), off.get(x, y));
+    for (int y = 23; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_EQUAL_HEX16(kBlack, off.get(x, y));
+
+    DepartureView gone[2] = {dep("U3", "Barmbek", 5), dep("U1", "Ohlsdorf", -1)};
+    gone[0].cancelled = true;
+    renderDepartures(f, settingsFor(Style::Hochbahn), gone, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "fällt aus", kWide, 23, 32));
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 11, 22));
+    // A first train whose time is not known: dashes, no "in -1 Minuten".
+    const DepartureView unknown[1] = {dep("U3", "Barmbek", -1)};
+    renderDepartures(f, settingsFor(Style::Hochbahn), unknown, 1, kIdle);
+    const Found dashes = mustFind(f, "--", kWide, 23, 32);
+    TEST_ASSERT_EQUAL_HEX16(green, dashes.ink);
+    TEST_ASSERT_EQUAL_INT(116, dashes.x + textWidth("--", kWide));
+    TEST_ASSERT_FALSE(findText(f, "Minuten", kWide, 23, 32));
+}
+
+// Frankfurt: everything in yellow capitals under "NÄCHSTE ABFAHRT ... MIN",
+// the minutes as bare numbers.
+static void test_vgf_design() {
+    const DepartureView rows[2] = {dep("U4", "Enkheim", 0), dep("U5", "Preungesheim", 3)};
+    const Settings s = settingsFor(Style::Vgf);
+    const Color yellow = rgb24(0xF5F02D);
+    Frame f;
+    renderDepartures(f, s, rows, 2, kIdle);
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_TRUE(f.get(x, y) == kBlack || f.get(x, y) == yellow);
+
+    const Found head = findText(f, "NÄCHSTE ABFAHRT", kWideBold, 0, 8);
+    TEST_ASSERT_TRUE(head);
+    TEST_ASSERT_EQUAL_INT(0, head.x);
+    TEST_ASSERT_EQUAL_INT(0, head.y);
+    const Found unit = findText(f, "MIN", kWideBold, 0, 8);
+    TEST_ASSERT_TRUE(unit);
+    TEST_ASSERT_EQUAL_INT(kWidth, unit.x + textWidth("MIN", kWideBold));
+
+    TEST_ASSERT_TRUE(findText(f, "ENKHEIM", kWide, 9, 20));
+    TEST_ASSERT_TRUE(findText(f, "PREUNGESHEIM", kWide, 19, 32));
+    TEST_ASSERT_FALSE(findText(f, "Preungesheim", kWide));
+    const Found zero = findText(f, "0", kWide, 9, 20), three = findText(f, "3", kWide, 19, 32);
+    TEST_ASSERT_TRUE(zero);
+    TEST_ASSERT_TRUE(three);
+    TEST_ASSERT_EQUAL_INT(kWidth, zero.x + textWidth("0", kWide));
+    TEST_ASSERT_EQUAL_INT(kWidth, three.x + textWidth("3", kWide));
+    // The rows: clear of the headline and of the last two rows of LEDs.
+    for (int x = 0; x < kWidth; x++) {
+        for (int y : {7, 8, 9, 10, 18, 19, 20, 28, 29, 30, 31}) {
+            TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, y));
+        }
+    }
+
+    // Lower case never shows, not in a line either.
+    const DepartureView mixed[2] = {dep("Bus n8", "Südbahnhof", 12), dep("u4", "enkheim", 20)};
+    const DepartureView upper[2] = {dep("BUS N8", "SÜDBAHNHOF", 12), dep("U4", "ENKHEIM", 20)};
+    Frame a, b;
+    renderDepartures(a, s, mixed, 2, kIdle);
+    renderDepartures(b, s, upper, 2, kIdle);
+    TEST_ASSERT_TRUE(sameFrame(a, b));
+    // "ß" is written as "SS", as capitals want it.
+    const DepartureView eszett[1] = {dep("U7", "Hausen Straße", 12)};
+    renderDepartures(a, s, eszett, 1, kIdle);
+    TEST_ASSERT_TRUE(findText(a, "HAUSEN STRASSE", kWide, 9, 20));
+    // Also as the last letter of a name.
+    const DepartureView last[1] = {dep("U7", "Am Gruß", 12)};
+    renderDepartures(a, s, last, 1, kIdle);
+    TEST_ASSERT_TRUE(findText(a, "AM GRUSS", kWide, 9, 20));
+
+    DepartureView gone[2] = {dep("U4", "Enkheim", -1), dep("U5", "Preungesheim", 3)};
+    gone[1].cancelled = true;
+    renderDepartures(f, s, gone, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 9, 20));
+    TEST_ASSERT_TRUE(findText(f, "FÄLLT AUS", kWide, 19, 32));
+}
+
+// Deutsche Bahn: white on blue, clock times, the destination big.
+static void test_db_design() {
+    const Settings s = settingsFor(Style::Db);
+    const Color white = rgb24(0xFFFFFF), navy = rgb24(0x001448);
+    const DepartureView rows[2] = {depAt("ICE 578", "Leipzig Hbf", 12, 19, 15, "express"),
+                                   depAt("RE 1", "Magdeburg", 30, 19, 33, "regional")};
+    // The train after the next one is written in a paler white, to stand
+    // apart from the big destination right above it.
+    const Color pale = rgb24(0xA4B8E6);
+    Frame f;
+    renderDepartures(f, s, rows, 2, clockAt(19, 3));
+    for (int y = 0; y < kHeight; y++) {
+        for (int x = 0; x < kWidth; x++) {
+            TEST_ASSERT_TRUE(f.get(x, y) == navy || f.get(x, y) == (y < 24 ? white : pale));
+        }
+    }
+
+    // On time: the time alone, top right. The train's name top left.
+    const Found due = findText(f, "19:15", kWide, 0, 9);
+    TEST_ASSERT_TRUE(due);
+    TEST_ASSERT_EQUAL_HEX16(white, due.ink);
+    TEST_ASSERT_EQUAL_INT(kWidth - 1, due.x + textWidth("19:15", kWide));
+    TEST_ASSERT_EQUAL_INT(1, due.y);
+    const Found name = findText(f, "ICE 578", kWide, 0, 9);
+    TEST_ASSERT_TRUE(name);
+    TEST_ASSERT_EQUAL_INT(1, name.x);
+    // The destination in letters twice the size.
+    const Found dest = findText(f, "Leipzig Hbf", kBig);
+    TEST_ASSERT_TRUE(dest);
+    TEST_ASSERT_EQUAL_INT(1, dest.x);
+    TEST_ASSERT_EQUAL_INT(10, dest.y);
+    // The train after it: time, name, destination on the bottom line.
+    const Found nextDue = findText(f, "19:33", kWide, 24, 32);
+    TEST_ASSERT_TRUE(nextDue);
+    TEST_ASSERT_EQUAL_INT(1, nextDue.x);
+    TEST_ASSERT_EQUAL_HEX16(pale, nextDue.ink);
+    const Found nextName = findText(f, "RE 1", kWide, 24, 32);
+    const Found nextDest = findText(f, "Magdeburg", kWide, 24, 32);
+    TEST_ASSERT_TRUE(nextName);
+    TEST_ASSERT_TRUE(nextDest);
+    TEST_ASSERT_TRUE(nextDue.x < nextName.x && nextName.x < nextDest.x);
+    // No minutes anywhere.
+    TEST_ASSERT_FALSE(findText(f, "Min", kWide));
+
+    // Late: the planned time, and the new one dark in a white box.
+    DepartureView late[1] = {depAt("ICE 578", "Leipzig Hbf", 17, 19, 20, "express")};
+    late[0].delaySeconds = 5 * 60;
+    renderDepartures(f, s, late, 1, clockAt(19, 3));
+    // In the box the colon stands free, two light LEDs either side: dark on
+    // light it would run into the digits beside it.
+    const Found expected = findBoxedTime(f, "19", "20", 0, 9);
+    const Found planned = findText(f, "19:15", kWide, 0, 9);
+    TEST_ASSERT_FALSE(findText(f, "19:20", kWide, 0, 9));
+    TEST_ASSERT_TRUE(expected);
+    TEST_ASSERT_TRUE(planned);
+    TEST_ASSERT_EQUAL_HEX16(navy, expected.ink);
+    TEST_ASSERT_EQUAL_HEX16(white, planned.ink);
+    TEST_ASSERT_TRUE(planned.x + textWidth("19:15", kWide) + 3 <= expected.x - 2);
+    // The box: a row of LEDs above and below the text, two columns either side.
+    for (int x = expected.x - 2; x < kWidth - 1; x++) {
+        TEST_ASSERT_EQUAL_HEX16(white, f.get(x, 0));
+        TEST_ASSERT_EQUAL_HEX16(white, f.get(x, 8));
+    }
+    TEST_ASSERT_EQUAL_HEX16(navy, f.get(expected.x - 3, 4));
+    TEST_ASSERT_EQUAL_HEX16(navy, f.get(kWidth - 1, 4));
+    TEST_ASSERT_TRUE(findText(f, "ICE 578", kWide, 0, 9));
+
+    // Past midnight the planned time is yesterday's. It is counted back in
+    // seconds and written to the minute, as a timetable would: 00:05:00 less
+    // 10:59 is 23:54:01.
+    DepartureView night[1] = {depAt("ICE 578", "Leipzig Hbf", 9, 0, 5, "express")};
+    night[0].delaySeconds = 10 * 60 + 59;
+    renderDepartures(f, s, night, 1, clockAt(23, 56));
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "00", "05", 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, findText(f, "23:54", kWide, 0, 9).ink);
+    night[0].second = 59;  // 00:05:59 less 10:59 is 23:55:00
+    renderDepartures(f, s, night, 1, clockAt(23, 56));
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "00", "05", 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, findText(f, "23:55", kWide, 0, 9).ink);
+    // The seconds of the expected time are not lost on the way: 12:05:00
+    // with 100 seconds of delay was planned for 12:03:20.
+    DepartureView odd[1] = {depAt("ICE 578", "Leipzig Hbf", 9, 12, 5, "express")};
+    odd[0].delaySeconds = 100;
+    renderDepartures(f, s, odd, 1, clockAt(11, 56));
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "12", "05", 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, findText(f, "12:03", kWide, 0, 9).ink);
+
+    // A minute late is late: the box is there from sixty seconds on.
+    DepartureView minute[1] = {depAt("ICE 578", "Leipzig Hbf", 17, 19, 20, "express")};
+    minute[0].delaySeconds = 60;
+    renderDepartures(f, s, minute, 1, clockAt(19, 3));
+    TEST_ASSERT_EQUAL_HEX16(navy, findBoxedTime(f, "19", "20", 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(white, mustFind(f, "19:19", kWide, 0, 9).ink);
+
+    // Under a minute late, or early: no box.
+    for (int delay : {59, 0, -45, -600}) {
+        DepartureView d[1] = {depAt("ICE 578", "Leipzig Hbf", 17, 19, 20, "express")};
+        d[0].delaySeconds = delay;
+        renderDepartures(f, s, d, 1, clockAt(19, 3));
+        const Found plain = findText(f, "19:20", kWide, 0, 9);
+        TEST_ASSERT_TRUE(plain);
+        TEST_ASSERT_EQUAL_HEX16(white, plain.ink);
+        TEST_ASSERT_EQUAL_HEX16(navy, f.get(plain.x - 2, 0));
+    }
+
+    // Cancelled, in both places.
+    DepartureView gone[2] = {rows[0], rows[1]};
+    gone[0].cancelled = true;
+    gone[1].cancelled = true;
+    renderDepartures(f, s, gone, 2, clockAt(19, 3));
+    TEST_ASSERT_EQUAL_HEX16(navy, findText(f, "fällt aus", kWide, 0, 9).ink);
+    TEST_ASSERT_EQUAL_HEX16(pale, findText(f, "fällt aus", kWide, 24, 32).ink);
+    TEST_ASSERT_FALSE(findText(f, "19:15", kWide));
+
+    // Clock time not known: minutes, as everywhere else.
+    const DepartureView bare[2] = {dep("ICE 578", "Leipzig Hbf", 12, "express"),
+                                   dep("RE 1", "Magdeburg", 0, "regional")};
+    renderDepartures(f, s, bare, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "12", kWide, 0, 9));
+    TEST_ASSERT_TRUE(findText(f, "Min", kWide, 0, 9));
+    TEST_ASSERT_TRUE(findText(f, "sofort", kWide, 24, 32));
+    const DepartureView later[2] = {dep("ICE 578", "Leipzig Hbf", 12, "express"),
+                                    dep("RE 1", "Magdeburg", 30, "regional")};
+    renderDepartures(f, s, later, 2, kIdle);
+    TEST_ASSERT_EQUAL_INT(1, mustFind(f, "30 Min", kWide, 24, 32).x);
+    const DepartureView unknown[2] = {dep("ICE 578", "Leipzig Hbf", -1, "express"),
+                                      dep("RE 1", "Magdeburg", -1, "regional")};
+    renderDepartures(f, s, unknown, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 0, 9));
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 24, 32));
+
+    // A destination too long for the big letters: bold, then plain, then cut.
+    const DepartureView longer[1] = {depAt("RE 1", "Hamburg-Altona", 5, 19, 15)};
+    renderDepartures(f, s, longer, 1, clockAt(19, 3));
+    TEST_ASSERT_FALSE(findText(f, "Hamburg-Altona", kBig));
+    const Found boldDest = findText(f, "Hamburg-Altona", kWideBold, 9, 24);
+    TEST_ASSERT_TRUE(boldDest);
+    TEST_ASSERT_EQUAL_INT(13, boldDest.y);
+    const char* const kLongest = "Frankfurt (Main) Flughafen";
+    TEST_ASSERT_TRUE(textWidth(kLongest, kWide) > kWidth - 2);
+    const DepartureView longest[1] = {depAt("RE 1", kLongest, 5, 19, 15)};
+    renderDepartures(f, s, longest, 1, clockAt(19, 3));
+    TEST_ASSERT_FALSE(findText(f, kLongest, kWide, 9, 24));
+    Frame plainCut;
+    plainCut.fillRect(0, 0, kWidth, kHeight, navy);
+    drawTextFitted(plainCut, kLongest, kWidth - 2, 1, 13, white, kWide);
+    for (int y = 9; y < 24; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_EQUAL_HEX16(plainCut.get(x, y), f.get(x, y));
+}
+
+// S-Bahn Berlin: the next train big, with a big number of minutes and no
+// time at all once it is at the platform; the one after it small.
+static void test_sbahn_berlin_design() {
+    Settings s = settingsFor(Style::SbahnBerlin);
+    const Color white = rgb24(0xFFFFFF), blue = rgb24(0x0A0C6E);
+    const DepartureView rows[2] = {dep("S41", "Ringbahn", 3, "suburban"),
+                                   dep("S8", "Birkenwerder", 12, "suburban")};
+    Frame f;
+    renderDepartures(f, s, rows, 2, kIdle);
+    for (int x = 0; x < kWidth; x++) {
+        TEST_ASSERT_TRUE(f.get(x, 18) != blue && f.get(x, 18) != white);
+        TEST_ASSERT_EQUAL_HEX16(blue, f.get(x, 17));
+        TEST_ASSERT_EQUAL_HEX16(blue, f.get(x, 19));
+    }
+    // The big number, and "min" small on its baseline.
+    const Found unit = findText(f, "min", kWide, 0, 18);
+    TEST_ASSERT_TRUE(unit);
+    TEST_ASSERT_EQUAL_INT(kWidth - 1, unit.x + textWidth("min", kWide));
+    const Found number = findText(f, "3", kBig, 0, 18);
+    TEST_ASSERT_TRUE(number);
+    // A blank between number and unit, here and below: "3 min", not "3min".
+    TEST_ASSERT_EQUAL_INT(unit.x - 3, number.x + textWidth("3", kBig));
+    TEST_ASSERT_EQUAL_INT(number.y + 14, unit.y + 7);
+    // The destination beside it: bold, because the big letters do not fit
+    // next to a number. The line in a box of its colour with rounded ends.
+    const Found dest = mustFind(f, "Ringbahn", kWideBold, 0, 18);
+    TEST_ASSERT_EQUAL_INT(number.y + 3, dest.y);
+    const DepartureView brief[1] = {dep("S3", "Erkner", 3, "suburban")};
+    Frame big;
+    renderDepartures(big, s, brief, 1, kIdle);
+    TEST_ASSERT_EQUAL_INT(number.y, mustFind(big, "Erkner", kBig, 0, 18).y);
+    const Found line = findText(f, "S41", kWide, 0, 18);
+    TEST_ASSERT_TRUE(line);
+    const Color pill = rgb24(lineColor24("suburban", "S41"));
+    TEST_ASSERT_EQUAL_HEX16(pill, f.get(line.x - 1, line.y));
+    TEST_ASSERT_EQUAL_HEX16(blue, f.get(0, line.y - 2));
+    TEST_ASSERT_EQUAL_HEX16(pill, f.get(0, line.y + 3));
+    // The train after it.
+    const Found nextUnit = findText(f, "min", kWide, 19, 32);
+    TEST_ASSERT_TRUE(nextUnit);
+    TEST_ASSERT_EQUAL_INT(kWidth - 1, nextUnit.x + textWidth("min", kWide));
+    TEST_ASSERT_EQUAL_INT(nextUnit.x - 3,
+                          findText(f, "12", kWide, 19, 32).x + textWidth("12", kWide));
+    TEST_ASSERT_TRUE(findText(f, "S8", kWide, 19, 32));
+    TEST_ASSERT_TRUE(findText(f, "Birkenwerder", kWide, 19, 32));
+    // The lines are written in white on their colour, as on the original:
+    // also on the lighter ones, such as the ochre of the S46. Black only
+    // where white cannot be read, on the yellow of the U4.
+    TEST_ASSERT_EQUAL_HEX16(white, line.ink);
+    TEST_ASSERT_EQUAL_HEX16(white, mustFind(f, "S8", kWide, 19, 32).ink);
+    for (const char* name : {"S46", "S1", "S5", "U1", "U7", "U9"}) {
+        const DepartureView both[2] = {dep(name, "Ziel", 3), dep(name, "Ziel", 12)};
+        Frame g;
+        renderDepartures(g, s, both, 2, kIdle);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(white, mustFind(g, name, kWide, 0, 18).ink, name);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(white, mustFind(g, name, kWide, 19, 32).ink, name);
+    }
+    TEST_ASSERT_EQUAL_HEX16(rgb24(0xB4802F), rgb24(lineColor24("suburban", "S46")));
+    const DepartureView yellow[2] = {dep("U4", "Ziel", 3), dep("U4", "Ziel", 12)};
+    Frame u4;
+    renderDepartures(u4, s, yellow, 2, kIdle);
+    TEST_ASSERT_EQUAL_HEX16(kBlack, mustFind(u4, "U4", kWide, 0, 18).ink);
+    TEST_ASSERT_EQUAL_HEX16(kBlack, mustFind(u4, "U4", kWide, 19, 32).ink);
+
+    // At the platform: no time, in neither place, and the destination may
+    // use the room.
+    const DepartureView here[2] = {dep("S41", "Ringbahn", 0, "suburban"),
+                                   dep("S8", "Birkenwerder", 0, "suburban")};
+    renderDepartures(f, s, here, 2, kIdle);
+    TEST_ASSERT_FALSE(findText(f, "min", kWide));
+    TEST_ASSERT_FALSE(findText(f, "0", kBig));
+    TEST_ASSERT_FALSE(findText(f, "0", kWide));
+    TEST_ASSERT_TRUE(findText(f, "Ringbahn", kBig, 0, 18));
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 118; x < kWidth; x++) TEST_ASSERT_TRUE(f.get(x, y) == blue || y == 18);
+    // The whole row blinks then.
+    s.blinkArriving = true;
+    Frame off;
+    renderDepartures(off, s, here, 2, FrameState{500, false});
+    TEST_ASSERT_EQUAL_INT(kWidth, inkPixels(off, Style::SbahnBerlin));  // the rule
+    s.blinkArriving = false;
+
+    // Three digits and words: normal size, level with the small destination.
+    const DepartureView far[1] = {dep("S41", "Ringbahn", 105, "suburban")};
+    renderDepartures(f, s, far, 1, kIdle);
+    const Found farNumber = findText(f, "105", kWide, 0, 18);
+    const Found farUnit = findText(f, "min", kWide, 0, 18);
+    TEST_ASSERT_TRUE(farNumber);
+    TEST_ASSERT_TRUE(farUnit);
+    TEST_ASSERT_EQUAL_INT(farUnit.y, farNumber.y);
+    TEST_ASSERT_EQUAL_INT(farUnit.x - 3, farNumber.x + textWidth("105", kWide));
+    DepartureView gone[2] = {dep("S41", "Ringbahn", 3, "suburban"),
+                             dep("S8", "Birkenwerder", -1, "suburban")};
+    gone[0].cancelled = true;
+    renderDepartures(f, s, gone, 2, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "fällt aus", kWide, 0, 18));
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 19, 32));
+
+    // A longer destination: bold, then plain, then cut.
+    const DepartureView longer[1] = {dep("S8", "Westkreuz", 12, "suburban")};
+    renderDepartures(f, s, longer, 1, kIdle);
+    TEST_ASSERT_TRUE(findText(f, "Westkreuz", kWideBold, 0, 18));
+    const DepartureView thinner[1] = {dep("S8", "Birkenwerder", 12, "suburban")};
+    renderDepartures(f, s, thinner, 1, kIdle);
+    TEST_ASSERT_FALSE(findText(f, "Birkenwerder", kWideBold, 0, 18));
+    TEST_ASSERT_TRUE(findText(f, "Birkenwerder", kWide, 0, 18));
+    const DepartureView longest[1] = {dep("S46", "Königs Wusterhausen", 12, "suburban")};
+    renderDepartures(f, s, longest, 1, kIdle);
+    TEST_ASSERT_FALSE(findText(f, "Königs Wusterhausen", kWide, 0, 18));
+    TEST_ASSERT_FALSE(findText(f, "Königs Wusterhausen", kWideBold, 0, 18));
+    TEST_ASSERT_TRUE(findText(f, "12", kBig, 0, 18));
+}
+
+// London: numbered rows, "1 min" and "5 mins" starting in one column, no
+// time for the train that is arriving, a bold clock centred underneath.
+static void test_london_design() {
+    const Settings s = settingsFor(Style::London);
+    const Color amber = rgb24(0xFF9A1E);
+    const DepartureView rows[3] = {dep("", "Cockfosters", 0), dep("", "Heathrow T5", 1),
+                                   dep("", "Uxbridge", 5)};
+    Frame f;
+    renderDepartures(f, s, rows, 3, clockAt(19, 3));
+    for (int y = 0; y < kHeight; y++)
+        for (int x = 0; x < kWidth; x++) TEST_ASSERT_TRUE(f.get(x, y) == kBlack || f.get(x, y) == amber);
+
+    // The order numbers end in one column, the destinations follow closely.
+    static const char* const kIndex[3] = {"1", "2", "3"};
+    static const char* const kDest[3] = {"Cockfosters", "Heathrow T5", "Uxbridge"};
+    for (int row = 0; row < 3; row++) {
+        const Found index = findText(f, kIndex[row], kWide, row * 8, row * 8 + 7);
+        TEST_ASSERT_TRUE(index);
+        TEST_ASSERT_EQUAL_INT(5, index.x + textWidth(kIndex[row], kWide));
+        const Found dest = findText(f, kDest[row], kWide, row * 8, row * 8 + 7);
+        TEST_ASSERT_TRUE(dest);
+        TEST_ASSERT_EQUAL_INT(8, dest.x);
+    }
+    // "min" and "mins" start in one column, the numbers end before it.
+    const int unitX = kWidth - textWidth("mins", kWide);
+    TEST_ASSERT_EQUAL_INT(unitX, findText(f, "min", kWide, 8, 15).x);
+    TEST_ASSERT_EQUAL_INT(unitX, findText(f, "mins", kWide, 16, 23).x);
+    TEST_ASSERT_FALSE(findText(f, "mins", kWide, 8, 15));
+    TEST_ASSERT_EQUAL_INT(unitX - 4, mustFind(f, "1", kWide, 8, 15).x + textWidth("1", kWide));
+    TEST_ASSERT_EQUAL_INT(unitX - 4, mustFind(f, "5", kWide, 16, 23).x + textWidth("5", kWide));
+    // The arriving train: no time at all.
+    for (int x = 80; x < kWidth; x++)
+        for (int y = 0; y < 7; y++) TEST_ASSERT_EQUAL_HEX16(kBlack, f.get(x, y));
+    // The clock: bold, centred, no seconds.
+    const Found clock = findText(f, "19:03", kWideBold, 24, 32);
+    TEST_ASSERT_TRUE(clock);
+    TEST_ASSERT_EQUAL_INT(25, clock.y);
+    TEST_ASSERT_TRUE(abs(clock.x - (kWidth - clock.x - textWidth("19:03", kWideBold))) <= 1);
+    Frame unset;
+    renderDepartures(unset, s, rows, 3, kIdle);
+    TEST_ASSERT_TRUE(findText(unset, "--:--", kWideBold, 24, 32));
+    Frame none;
+    renderDepartures(none, s, rows, 0, clockAt(7, 5));
+    TEST_ASSERT_TRUE(findText(none, "07:05", kWideBold, 24, 32));
+
+    // A line, where the data has one, stands apart from number and destination.
+    DepartureView lines[3] = {dep("U7", "Rudow", 12), dep("M41", "Sonnenallee", 100, "bus"),
+                              dep("S41", "Ringbahn", -1, "suburban")};
+    lines[1].cancelled = true;
+    renderDepartures(f, s, lines, 3, clockAt(19, 3));
+    const Found line = findText(f, "U7", kWide, 0, 7);
+    TEST_ASSERT_TRUE(line);
+    TEST_ASSERT_EQUAL_INT(8, line.x);
+    TEST_ASSERT_EQUAL_INT(8 + textWidth("U7", kWide) + 4, findText(f, "Rudow", kWide, 0, 7).x);
+    // At a stop of one line it is left out, as on the original.
+    const DepartureView same[2] = {dep("Central", "Epping", 2), dep("Central", "Ealing", 4)};
+    FrameState oneLine = clockAt(19, 3);
+    oneLine.singleLine = true;
+    Frame h;
+    renderDepartures(h, s, same, 2, oneLine);
+    TEST_ASSERT_FALSE(findText(h, "Central", kWide));
+    TEST_ASSERT_EQUAL_INT(8, mustFind(h, "Epping", kWide, 0, 7).x);
+    TEST_ASSERT_EQUAL_INT(8, mustFind(h, "Ealing", kWide, 8, 15).x);
+    renderDepartures(h, s, same, 2, clockAt(19, 3));
+    TEST_ASSERT_EQUAL_INT(8, mustFind(h, "Central", kWide, 0, 7).x);
+    const Found gone = findText(f, "Cancelled", kWide, 8, 15);
+    TEST_ASSERT_TRUE(gone);
+    TEST_ASSERT_EQUAL_INT(kWidth, gone.x + textWidth("Cancelled", kWide));
+    TEST_ASSERT_TRUE(findText(f, "--", kWide, 16, 23));
+    TEST_ASSERT_FALSE(findText(f, "fällt aus", kWide));
+
+    // The numbers are the trains' places among all departures, not the rows
+    // of the panel: while the list scrolls, the top row is not the first.
+    DepartureView scrolled[3] = {rows[0], rows[1], rows[2]};
+    scrolled[0].position = 4;
+    scrolled[1].position = 5;
+    scrolled[2].position = 1;  // the list has gone round
+    renderDepartures(f, s, scrolled, 3, clockAt(19, 3));
+    static const char* const kPlace[3] = {"4", "5", "1"};
+    for (int row = 0; row < 3; row++) {
+        const Found index = mustFind(f, kPlace[row], kWide, row * 8, row * 8 + 7);
+        TEST_ASSERT_EQUAL_INT(5, index.x + textWidth(kPlace[row], kWide));
+        TEST_ASSERT_EQUAL_INT(8, mustFind(f, kDest[row], kWide, row * 8, row * 8 + 7).x);
+    }
+    // Two digits: the column widens for all rows of the picture, the
+    // numbers still end in one column and nothing is cut off at the edge.
+    scrolled[0].position = 9;
+    scrolled[1].position = 10;
+    scrolled[2].position = 28;
+    renderDepartures(f, s, scrolled, 3, clockAt(19, 3));
+    static const char* const kLate[3] = {"9", "10", "28"};
+    const int indexRight = textWidth("28", kWide);
+    for (int row = 0; row < 3; row++) {
+        const Found index = mustFind(f, kLate[row], kWide, row * 8, row * 8 + 7);
+        TEST_ASSERT_EQUAL_INT(indexRight, index.x + textWidth(kLate[row], kWide));
+        TEST_ASSERT_TRUE(index.x >= 0);
+        TEST_ASSERT_EQUAL_INT(indexRight + 3,
+                              mustFind(f, kDest[row], kWide, row * 8, row * 8 + 7).x);
+    }
 }
 
 int main(int, char**) {
@@ -1103,6 +2959,8 @@ int main(int, char**) {
     RUN_TEST(test_every_wide_glyph_is_drawn);
     RUN_TEST(test_big_text_is_twice_the_size);
     RUN_TEST(test_measured_width_matches_drawn_width);
+    RUN_TEST(test_bold_text_is_one_led_wider_per_glyph);
+    RUN_TEST(test_caps_draw_lower_case_as_capitals);
     RUN_TEST(test_fitted_text_that_fits_is_unchanged);
     RUN_TEST(test_fitted_text_is_cut_with_a_dot);
     RUN_TEST(test_fitted_text_never_exceeds_its_width);
@@ -1118,6 +2976,8 @@ int main(int, char**) {
     RUN_TEST(test_dark_colours_are_not_usable);
     RUN_TEST(test_theme_colours);
     RUN_TEST(test_rows_per_design);
+    RUN_TEST(test_only_the_bvg_designs_use_the_theme);
+    RUN_TEST(test_text_and_background_colours);
 
     RUN_TEST(test_line_colours);
     RUN_TEST(test_matrix_design_uses_line_colours);
@@ -1143,5 +3003,23 @@ int main(int, char**) {
     RUN_TEST(test_message_fits_25_characters_and_cuts_longer_lines);
     RUN_TEST(test_message_handles_nothing_to_show);
     RUN_TEST(test_message_colour_follows_the_design);
+
+    RUN_TEST(test_network_destinations_keep_clear_of_line_and_time);
+    RUN_TEST(test_network_designs_draw_nine_character_lines_whole);
+    RUN_TEST(test_network_lines_keep_clear_of_the_time);
+    RUN_TEST(test_network_designs_drop_the_station_mark_when_room_is_short);
+    RUN_TEST(test_network_designs_cut_long_line_names);
+    RUN_TEST(test_network_designs_keep_the_corner_free);
+    RUN_TEST(test_list_designs_keep_their_destination_column);
+    RUN_TEST(test_vrr_design);
+    RUN_TEST(test_bogestra_design);
+    RUN_TEST(test_schwebebahn_design);
+    RUN_TEST(test_kvb_design);
+    RUN_TEST(test_mvg_design);
+    RUN_TEST(test_hochbahn_design);
+    RUN_TEST(test_vgf_design);
+    RUN_TEST(test_db_design);
+    RUN_TEST(test_sbahn_berlin_design);
+    RUN_TEST(test_london_design);
     return UNITY_END();
 }

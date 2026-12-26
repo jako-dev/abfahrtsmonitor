@@ -2604,12 +2604,45 @@ void renderDisplay(bool steady) {
         view.minutes = dep.minutesUntil;
         view.delaySeconds = dep.delaySeconds;
         view.cancelled = dep.cancelled;
+        // Its place in the list, for the design that numbers the departures.
+        view.position = (uint8_t)((scrollOffset + count) % departureCount + 1);
+        // The clock time, for the designs that show one. Without a set clock
+        // there is no telling it, and those designs fall back to minutes.
+        struct tm due;
+        if (ntpSynced && dep.when > 0 && localtime_r(&dep.when, &due)) {
+            view.hasTime = true;
+            view.hour = (uint8_t)due.tm_hour;
+            view.minute = (uint8_t)due.tm_min;
+            view.second = (uint8_t)due.tm_sec;
+        }
     }
 
     display::FrameState state;
     state.nowMs = nowMs;
     state.stale = (lastSuccessfulFetch > 0 && nowMs - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
     state.steady = steady;
+    // One line at this stop: of all departures, not of the rows on the
+    // panel, so that the line does not come and go while they scroll.
+    state.singleLine = true;
+    for (int i = 1; i < departureCount; i++) {
+        if (departures[i].lineName != departures[0].lineName) {
+            state.singleLine = false;
+            break;
+        }
+    }
+    // time() and localtime_r() instead of getLocalTime(): that one waits for
+    // up to five seconds while the clock is not set.
+    const time_t wallNow = time(nullptr);
+    struct tm wall;
+    if (ntpSynced && localtime_r(&wallNow, &wall)) {
+        state.clock.valid = true;
+        state.clock.hour = (uint8_t)wall.tm_hour;
+        state.clock.minute = (uint8_t)wall.tm_min;
+        state.clock.weekday = (uint8_t)wall.tm_wday;
+        state.clock.day = (uint8_t)wall.tm_mday;
+        state.clock.month = (uint8_t)(wall.tm_mon + 1);
+        state.clock.year = (uint16_t)(wall.tm_year + 1900);
+    }
     display::renderDepartures(frame, settings, views, count, state);
     presentFrame();
 }

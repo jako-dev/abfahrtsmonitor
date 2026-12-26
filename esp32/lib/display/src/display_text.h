@@ -22,11 +22,19 @@ struct TextStyle {
     // 1 draws the glyphs as they are, 2 doubles them (14 LEDs high) with
     // smoothed diagonals. Other values are treated as 1.
     uint8_t scale;
+    // Every stroke one LED wider, and each glyph with it: the double-stroke
+    // letters many real displays use for the line or the destination.
+    bool bold;
+    // Lower case letters are drawn as capitals ("ß" stays as it is).
+    bool caps;
 };
 
-constexpr TextStyle kNarrow = {Font::Narrow, 1};
-constexpr TextStyle kWide = {Font::Wide, 1};
-constexpr TextStyle kBig = {Font::Wide, 2};
+constexpr TextStyle kNarrow = {Font::Narrow, 1, false, false};
+constexpr TextStyle kWide = {Font::Wide, 1, false, false};
+constexpr TextStyle kBig = {Font::Wide, 2, false, false};
+constexpr TextStyle kWideBold = {Font::Wide, 1, true, false};
+constexpr TextStyle kWideCaps = {Font::Wide, 1, false, true};
+constexpr TextStyle kWideBoldCaps = {Font::Wide, 1, true, true};
 
 // One character as the fonts know it: ASCII, or one of the codes below for
 // the letters that the wide font draws with their dots.

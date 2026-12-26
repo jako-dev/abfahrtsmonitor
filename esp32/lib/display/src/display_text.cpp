@@ -253,11 +253,30 @@ inline bool lit(const Shape& shape, int c, int r) {
     return (shape.columns[c] >> r) & 1;
 }
 
+// What a style draws for a glyph: its capital, for a style in capitals.
+inline Glyph styled(Glyph g, TextStyle style) {
+    if (!style.caps) return g;
+    if (g >= 'a' && g <= 'z') return (Glyph)(g - 'a' + 'A');
+    if (g >= kGlyphAeSmall && g <= kGlyphUeSmall) return (Glyph)(g - kGlyphAeSmall + kGlyphAe);
+    return g;
+}
+
+// How much wider than its shape a glyph is drawn.
+inline int boldOf(TextStyle style) { return style.bold ? 1 : 0; }
+
+int drawGlyphOnce(Frame& frame, const Shape& shape, int x, int y, Color color, int scale);
+
 // Draws one glyph and returns its width in LEDs.
 int drawGlyph(Frame& frame, Glyph g, int x, int y, Color color, TextStyle style) {
-    const Shape shape = shapeOf(g, style.font);
+    const Shape shape = shapeOf(styled(g, style), style.font);
     const int scale = scaleOf(style);
-    if (!shape.columns) return shape.width * scale;
+    if (!shape.columns) return shape.width * scale + boldOf(style);
+    // Bold: the same glyph once more, one LED further right.
+    if (style.bold) drawGlyphOnce(frame, shape, x + 1, y, color, scale);
+    return drawGlyphOnce(frame, shape, x, y, color, scale) + boldOf(style);
+}
+
+int drawGlyphOnce(Frame& frame, const Shape& shape, int x, int y, Color color, int scale) {
 
     for (int r = 0; r < kGlyphHeight; r++) {
         for (int c = 0; c < shape.width; c++) {
@@ -285,7 +304,7 @@ int drawGlyph(Frame& frame, Glyph g, int x, int y, Color color, TextStyle style)
 }
 
 inline int glyphWidth(Glyph g, TextStyle style) {
-    return shapeOf(g, style.font).width * scaleOf(style);
+    return shapeOf(styled(g, style), style.font).width * scaleOf(style) + boldOf(style);
 }
 
 // The gap between two glyphs is as wide as one font pixel.

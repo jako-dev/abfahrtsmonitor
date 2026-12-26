@@ -17,6 +17,28 @@ struct DepartureView {
     int minutes;            // whole minutes until departure; negative = unknown
     int delaySeconds;
     bool cancelled;
+    // The local clock time at which it is now expected to leave, for the
+    // design that shows clock times. hasTime false: not known, the design
+    // falls back to the minutes.
+    bool hasTime = false;
+    uint8_t hour = 0;
+    uint8_t minute = 0;
+    uint8_t second = 0;
+    // Its place among all departures of the stop, counted from 1, for the
+    // design that numbers them: while the panel scrolls, the top row is not
+    // the first. 0: not known, the design counts the rows it draws.
+    uint8_t position = 0;
+};
+
+// The local date and time, for the designs with a clock.
+struct WallClock {
+    bool valid = false;  // false until the device knows the time
+    uint8_t hour = 0;
+    uint8_t minute = 0;
+    uint8_t weekday = 0;  // 0 = Sunday ... 6 = Saturday
+    uint8_t day = 1;
+    uint8_t month = 1;
+    uint16_t year = 2000;
 };
 
 struct FrameState {
@@ -26,6 +48,11 @@ struct FrameState {
     // on the panel for a while without being redrawn, such as during a
     // network request: nothing may be caught in its dark half-second then.
     bool steady = false;
+    // Every departure of the stop, not only the rows drawn, is of the same
+    // line. The designs whose original names no line (it serves one line
+    // only) leave the line out then and have the room for the destination.
+    bool singleLine = false;
+    WallClock clock{};
 };
 
 // Clears the frame and draws the first rowsFor(settings.style) entries of
@@ -39,12 +66,18 @@ void renderDepartures(Frame& frame, const Settings& settings, const DepartureVie
 // and ends in ".". For status texts such as "Warte auf Daten...".
 void drawMessage(Frame& frame, const char* const* lines, int count, Color color);
 
-// The colour for status texts that goes with the chosen design: the LED
-// colour for the one-colour designs, yellow for the colourful one.
+// The colour for status texts that goes with the chosen design: the colour
+// of its text (textColor24()).
 Color messageColor(const Settings& settings);
 
 // The colour of a line as 0xRRGGBB: Berlin's S- and U-Bahn lines have their
 // own, everything else gets the colour of its product.
 uint32_t lineColor24(const char* product, const char* line);
+
+// The same for the design modelled on München's U-Bahn: the colours of
+// München's U-Bahn lines U1 to U8, and the colour of its product for
+// everything else. Berlin's line colours stay out of it: München has an S1
+// and an S8 of its own.
+uint32_t lineColorMvg24(const char* product, const char* line);
 
 }  // namespace display
