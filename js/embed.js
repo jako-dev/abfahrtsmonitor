@@ -16,5 +16,5 @@
 
     document.documentElement.setAttribute('data-embedded', '');
     var link = document.getElementById('compact-css');
-    if (link) link.media = '(max-height: 760px)';
+    if (link) link.media = '(max-width: 620px), (max-height: 760px)';
 })();

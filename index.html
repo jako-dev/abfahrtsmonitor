@@ -2,7 +2,9 @@
 <html lang="de" data-theme="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- viewport-fit=cover: on a phone the board runs under the notch and the
+         home indicator; css/styles.css pads it back in (the safe-area tokens). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="description" content="Echtzeit-Abfahrtsmonitor für den Nahverkehr in Deutschland — mehrere Stationen, Fußweg-Filter, Verbindungssuche, Karte, Kiosk- und LED-Panel-Ansicht.">
     <!--
         Second line of defence behind the output escaping in js/: even if
@@ -19,7 +21,15 @@
     -->
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self' https://api.transitous.org https://v6.bvg.transport.rest https://v6.vbb.transport.rest https://v6.db.transport.rest https://photon.komoot.io; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
     <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#1a1a1a">
+    <!-- The colour of the browser's own bars: the board's surface, so the
+         page reads as one piece. applyTheme() in js/app.js keeps it in step. -->
+    <meta name="theme-color" content="#131519" id="theme-color">
+    <!-- Added to the home screen, the app opens without browser chrome and
+         draws under a transparent status bar. -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Abfahrten">
     <title>Abfahrtsmonitor</title>
     <link rel="icon" href="icons/icon-192.png" type="image/png">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -28,23 +38,24 @@
     <!-- Compact mode: the same app in a short or a narrow box. The media
          attribute is the condition for a top-level page; js/embed.js swaps in
          the wider one for a page inside a frame (a Home Assistant card). -->
-    <link rel="stylesheet" href="css/compact.css" id="compact-css" media="(max-height: 760px)">
+    <link rel="stylesheet" href="css/compact.css" id="compact-css" media="(max-width: 620px), (max-height: 600px), (max-height: 760px) and (max-width: 1023px)">
     <script src="js/embed.js"></script>
 </head>
 <body>
     <div id="app">
         <!-- Settings Panel -->
-        <div id="settings-panel" class="settings-panel">
+        <div id="settings-panel" class="settings-panel" role="region" aria-labelledby="settings-title">
             <div class="settings-header">
-                <h2>Einstellungen</h2>
-                <button id="close-settings" class="btn-icon" aria-label="Close settings">&times;</button>
+                <h2 id="settings-title">Einstellungen</h2>
+                <button id="close-settings" class="btn-icon" aria-label="Einstellungen schließen">&times;</button>
             </div>
             <div class="settings-content">
                 <!-- Station Search -->
                 <div class="setting-group">
                     <label for="station-search">Station hinzufügen</label>
                     <div class="search-wrapper">
-                        <input type="text" id="station-search" placeholder="z.B. Alexanderplatz, Kottbusser Tor..." autocomplete="off">
+                        <input type="text" id="station-search" placeholder="z.B. Alexanderplatz, Kottbusser Tor..." autocomplete="off"
+                               autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
                         <div id="search-results" class="search-results hidden"></div>
                     </div>
                 </div>
@@ -59,7 +70,8 @@
                 <div class="setting-group">
                     <label for="home-address">Zuhause (Adresse)</label>
                     <div class="search-wrapper">
-                        <input type="text" id="home-address" placeholder="z.B. Karl-Marx-Allee 1, 10178 Berlin" autocomplete="off">
+                        <input type="text" id="home-address" placeholder="z.B. Karl-Marx-Allee 1, 10178 Berlin" autocomplete="off"
+                               autocorrect="off" spellcheck="false" enterkeyhint="search">
                         <div id="home-address-results" class="search-results hidden"></div>
                     </div>
                     <div id="home-address-current" class="home-address-current"></div>
@@ -168,7 +180,7 @@
                         <input type="checkbox" id="kiosk-toggle">
                         <span>Vollbild ohne Bedienelemente</span>
                     </label>
-                    <p class="setting-hint">Doppelklick oder Escape zum Beenden des Kiosk-Modus.</p>
+                    <p class="setting-hint">Beenden mit einem Doppelklick, auf dem Touchscreen mit einem Doppeltipp, oder mit Escape. Ein einzelner Tipp holt die Bedienelemente kurz zurück.</p>
                 </div>
 
                 <!-- Number of Departures -->
@@ -198,10 +210,14 @@
                 <!-- Refresh Interval -->
                 <div class="setting-group">
                     <label for="refresh-interval">Aktualisierung (Sekunden)</label>
-                    <input type="number" id="refresh-interval" min="10" max="120" value="30">
+                    <input type="number" id="refresh-interval" min="10" max="120" value="30" inputmode="numeric">
                 </div>
             </div>
         </div>
+        <!-- Dims the board while the panel lies over it (narrow screens). Has
+             to follow the panel directly: the stylesheet shows it with
+             .settings-panel.open + .settings-backdrop. -->
+        <div class="settings-backdrop" aria-hidden="true"></div>
 
         <!-- Main Display -->
         <div id="display" class="display">
@@ -214,23 +230,23 @@
                 <!-- Ansicht: the same modes as the settings panel, one click away.
                      data-view drives both; the settings buttons stay in sync. -->
                 <div class="view-switch" id="view-switch" role="group" aria-label="Ansicht">
-                    <button class="view-btn active" data-view="single" title="Einzelstation">
+                    <button class="view-btn active" data-view="single" title="Einzelstation" aria-label="Einzelstation">
                         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
                         <span>Station</span>
                     </button>
-                    <button class="view-btn" data-view="split" title="Split-View">
+                    <button class="view-btn" data-view="split" title="Split-View" aria-label="Split-View">
                         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4v11h-4zM9.5 2.5h4v11h-4z"/></svg>
                         <span>Split</span>
                     </button>
-                    <button class="view-btn" data-view="journey" title="Verbindung suchen">
+                    <button class="view-btn" data-view="journey" title="Verbindung suchen" aria-label="Verbindung suchen">
                         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="12" r="1.8"/><circle cx="12" cy="4" r="1.8"/><path d="M4 10V7a3 3 0 0 1 3-3h5"/></svg>
                         <span>Verbindung</span>
                     </button>
-                    <button class="view-btn" data-view="map" title="Karte">
+                    <button class="view-btn" data-view="map" title="Karte" aria-label="Karte">
                         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5s4.5-4.2 4.5-7.5a4.5 4.5 0 1 0-9 0c0 3.3 4.5 7.5 4.5 7.5z"/><circle cx="8" cy="7" r="1.7"/></svg>
                         <span>Karte</span>
                     </button>
-                    <button class="view-btn" data-view="led" title="LED-Panel">
+                    <button class="view-btn" data-view="led" title="LED-Panel" aria-label="LED-Panel">
                         <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4.5" width="13" height="7" rx="1"/><path d="M4 7v2M7 7v2M10 7v2"/></svg>
                         <span>LED</span>
                     </button>
@@ -238,8 +254,9 @@
 
                 <div class="header-right">
                     <span id="clock" class="clock"></span>
-                    <button id="kiosk-btn" class="btn-icon" aria-label="Kiosk mode" title="Kiosk-Modus">&#9974;</button>
-                    <button id="open-settings" class="btn-icon" aria-label="Settings">&#9881;</button>
+                    <button id="kiosk-btn" class="btn-icon" aria-label="Kiosk-Modus" title="Kiosk-Modus">&#9974;</button>
+                    <button id="open-settings" class="btn-icon" aria-label="Einstellungen" title="Einstellungen"
+                            aria-expanded="false" aria-controls="settings-panel">&#9881;</button>
                 </div>
             </div>
 
@@ -304,7 +321,8 @@
                     <span class="journey-arrow" aria-hidden="true">&rarr;</span>
                     <div class="journey-endpoint search-wrapper">
                         <label for="journey-to">Nach</label>
-                        <input type="text" id="journey-to" placeholder="Ziel suchen&hellip;" autocomplete="off">
+                        <input type="text" id="journey-to" placeholder="Ziel suchen&hellip;" autocomplete="off"
+                               autocorrect="off" spellcheck="false" enterkeyhint="search">
                         <div id="journey-to-results" class="search-results hidden"></div>
                     </div>
                     <button id="journey-fav" class="btn-icon journey-fav" title="Ziel merken"
@@ -324,7 +342,8 @@
                     <span class="map-title is-default" id="map-title">Karte</span>
                     <div class="search-wrapper map-line-search">
                         <input type="text" id="map-line-input" placeholder="Linie anzeigen, z.B. M10"
-                               autocomplete="off" aria-label="Linie anzeigen">
+                               autocomplete="off" aria-label="Linie anzeigen"
+                               autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search">
                         <div id="map-line-results" class="search-results hidden"></div>
                     </div>
                     <label class="toggle-label map-live">
