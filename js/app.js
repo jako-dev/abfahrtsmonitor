@@ -96,6 +96,8 @@
     let radarTimer = null;
     let kioskRevealTimer = null;
     let kioskRevealDelay = null;
+    let kioskOpenTimer = null;      // Kiosk mode: what a click would open waits here (openUnlessLeavingKiosk)
+    let swallowClickUntil = 0;      // The click of the tap that left kiosk mode is dropped until then
     let mapHasRoutes = false;
     // The box the vehicles on screen were actually fetched for. Panning away
     // from it is what makes the reload offer meaningful.
@@ -128,6 +130,7 @@
         openSettings: document.getElementById('open-settings'),
         openSettingsCta: document.getElementById('open-settings-cta'),
         closeSettings: document.getElementById('close-settings'),
+        settingsBackdrop: document.querySelector('.settings-backdrop'),
         themeColor: document.getElementById('theme-color'),
         stationSearch: document.getElementById('station-search'),
         searchResults: document.getElementById('search-results'),
@@ -512,6 +515,12 @@
             }
         }, true);
 
+        // The backdrop beside the open panel is covered by the handler above
+        // wherever a tap becomes a click. iOS only makes a click of a tap on
+        // something that listens for clicks itself, and a plain <div> under a
+        // document-level handler does not count.
+        dom.settingsBackdrop.addEventListener('click', closeSettings);
+
         // Delegated handlers — the lists are re-rendered often, so binding once
         // on the container avoids re-attaching listeners on every render.
         dom.searchResults.addEventListener('click', (e) => {
@@ -718,7 +727,7 @@
             const card = target.closest('.journey-card[data-index]');
             if (card) showJourneyOnMap(parseInt(card.dataset.index, 10));
         };
-        dom.journeyResults.addEventListener('click', (e) => openJourney(e.target));
+        dom.journeyResults.addEventListener('click', (e) => openUnlessLeavingKiosk(() => openJourney(e.target)));
         dom.journeyResults.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
                 if (e.target.closest('.journey-card[data-index]')) {
@@ -817,7 +826,8 @@
         // A departure row opens that trip's route on the map.
         const openTrip = (row) => {
             if (!row || !row.dataset.tripId) return;
-            showTripOnMap(row.dataset.tripId, row.dataset.tripLabel || '');
+            const { tripId, tripLabel } = row.dataset;
+            openUnlessLeavingKiosk(() => showTripOnMap(tripId, tripLabel || ''));
         };
         dom.departuresList.addEventListener('click', (e) => openTrip(e.target.closest('.departure-row[data-trip-id]')));
         dom.splitDeparturesLeft.addEventListener('click', (e) => openTrip(e.target.closest('.departure-row[data-trip-id]')));
@@ -835,6 +845,8 @@
 
         window.addEventListener('resize', () => {
             if (state.viewMode === 'map') TransitMap.refresh();
+            // Turning a phone changes how many tabs fit and resets the row.
+            scrollActiveTabIntoView();
         });
 
         // Split view station pickers
@@ -917,11 +929,37 @@
                     e.timeStamp - previous.time < KIOSK_DOUBLE_TAP_MS &&
                     Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < KIOSK_DOUBLE_TAP_PX) {
                     lastKioskTap = null;
+                    // This tap's click is still to come. By then the header
+                    // controls are back, and it would press whichever of
+                    // them now lies under the finger.
+                    swallowClickUntil = performance.now() + KIOSK_DOUBLE_TAP_MS;
                     exitKioskMode();
                     return;
                 }
             }
             revealKioskControls();
+        });
+
+        // On window and in the capture phase, so it runs before every other
+        // click handler of the page.
+        window.addEventListener('click', (e) => {
+            if (performance.now() >= swallowClickUntil) return;
+            swallowClickUntil = 0;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
+        // A mouse or trackpad on a device whose own pointer is the finger (a
+        // tablet with a trackpad attached). The stylesheet shows the controls
+        // on hover only where hover is the main input, so here moving the
+        // mouse brings them back, at once: a move is not a press.
+        const noHover = window.matchMedia ? window.matchMedia('(hover: none)') : null;
+        let lastMouseReveal = 0;
+        document.addEventListener('pointermove', (e) => {
+            if (!state.kioskMode || e.pointerType !== 'mouse' || !noHover || !noHover.matches) return;
+            if (e.timeStamp - lastMouseReveal < 1000 && document.body.classList.contains('kiosk-reveal')) return;
+            lastMouseReveal = e.timeStamp;
+            revealKioskControls(true);
         });
 
         // Leaving fullscreen with the system's own gesture (Back on Android,
@@ -1345,15 +1383,21 @@
             </button>
         `).join('');
 
-        // With more stations than fit, the row scrolls sideways. The station
-        // on screen must not be the one that is scrolled out of sight.
+        scrollActiveTabIntoView();
+    }
+
+    /**
+     * With more stations than fit, the row of tabs scrolls sideways. The
+     * station on screen must not be the one that is scrolled out of sight:
+     * on a phone the tabs are the only place that names it.
+     */
+    function scrollActiveTabIntoView() {
         const active = dom.stationTabs.querySelector('.station-tab.active');
-        if (active) {
-            const tab = active.getBoundingClientRect();
-            const row = dom.stationTabs.getBoundingClientRect();
-            if (tab.left < row.left || tab.right > row.right) {
-                dom.stationTabs.scrollLeft += tab.left - row.left - (row.width - tab.width) / 2;
-            }
+        if (!active || dom.stationTabs.classList.contains('hidden')) return;
+        const tab = active.getBoundingClientRect();
+        const row = dom.stationTabs.getBoundingClientRect();
+        if (tab.left < row.left || tab.right > row.right) {
+            dom.stationTabs.scrollLeft += tab.left - row.left - (row.width - tab.width) / 2;
         }
     }
 
@@ -2838,6 +2882,7 @@
         state.kioskMode = false;
         clearTimeout(kioskRevealTimer);
         clearTimeout(kioskRevealDelay);
+        clearTimeout(kioskOpenTimer);
         document.body.classList.remove('kiosk-mode', 'kiosk-reveal');
         dom.kioskToggle.checked = false;
         saveState();
@@ -2857,16 +2902,33 @@
      * the pointerup handler). The class is set a moment after the tap rather
      * than during it: a tap that happens to land where the settings button
      * is hiding must only bring the button back, not press it.
+     *
+     * @param {boolean} [immediate] - No wait: for input that is not a press.
      */
-    function revealKioskControls() {
+    function revealKioskControls(immediate = false) {
         clearTimeout(kioskRevealTimer);
         clearTimeout(kioskRevealDelay);
-        kioskRevealDelay = setTimeout(() => {
-            if (state.kioskMode) document.body.classList.add('kiosk-reveal');
-        }, KIOSK_REVEAL_DELAY_MS);
+        if (immediate) {
+            document.body.classList.add('kiosk-reveal');
+        } else {
+            kioskRevealDelay = setTimeout(() => {
+                if (state.kioskMode) document.body.classList.add('kiosk-reveal');
+            }, KIOSK_REVEAL_DELAY_MS);
+        }
         kioskRevealTimer = setTimeout(() => {
             document.body.classList.remove('kiosk-reveal');
         }, KIOSK_REVEAL_MS);
+    }
+
+    /**
+     * Kiosk mode is left with a double click or a double tap, and the first
+     * half of that lands on a row or a card like any other click. So what a
+     * click opens there waits until it is clear that no second one follows.
+     */
+    function openUnlessLeavingKiosk(open) {
+        clearTimeout(kioskOpenTimer);
+        if (state.kioskMode) kioskOpenTimer = setTimeout(open, KIOSK_DOUBLE_TAP_MS);
+        else open();
     }
 
     function showKioskHint() {
