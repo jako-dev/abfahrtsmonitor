@@ -595,11 +595,17 @@ when WiFi is needed (users report the WiFi connection dropping while the
 panel runs). Protomatter is plainer: 32 brightness steps per colour instead
 of 256 and no brightness setting of its own, so the firmware dims by
 darkening the colours. The colours are matched to the other build as closely
-as 32 steps allow; the further the display is dimmed the coarser they get.
-Below a brightness of 13 it does not get any darker, and at the lowest
-settings two dark colours next to each other can become one (in
-`sbahn_berlin` the box of a line then disappears in the blue around it; the
-text stays). To try the other library on a MatrixPortal S3 anyway:
+as 32 steps allow; the further the display is dimmed the coarser they get:
+
+- Below a brightness of 13 the display does not get any darker.
+- At the lowest settings an orange comes out red (`london` below 14,
+  `schwebebahn` below 18).
+- Below a brightness of 63 two dark colours next to each other can become
+  one. In `sbahn_berlin` and `mvg` the box of a blue line then has the
+  colour of the blue around it: the U8 up to 62, the other blue lines up to
+  about 30. Text is never affected.
+
+To try the other library on a MatrixPortal S3 anyway:
 
 ```bash
 PLATFORMIO_BUILD_FLAGS="-DPANEL_DRIVER=PANEL_DRIVER_I2S_DMA" pio run -e matrixportal-s3 --target upload

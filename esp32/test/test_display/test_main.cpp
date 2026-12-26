@@ -1400,13 +1400,17 @@ static DimmedEdges dimmedEdges(const Frame& f, int brightness) {
 }
 
 static void test_designs_stay_readable_on_a_panel_of_32_steps() {
-    DepartureView scenes[3][4] = {
+    DepartureView scenes[4][4] = {
         {depAt("S7", "Ahrensfelde", 3, 12, 37, "suburban"), depAt("U7", "Rudow", 8, 12, 42),
          depAt("M41", "Sonnenallee", 0, 12, 34, "bus"), depAt("S3", "Erkner", 15, 12, 49, "suburban")},
         {depAt("U2", "Pankow", 0, 12, 34), depAt("S5", "Strausberg Nord", 4, 12, 38, "suburban"),
          depAt("U8", "Wittenau", 7, 12, 41), depAt("RE1", "Frankfurt (Oder)", 22, 12, 56, "regional")},
         {depAt("M10", "Warschauer Str.", 1, 12, 35, "tram"), depAt("U1", "Uhlandstr.", 2, 12, 36),
          depAt("S41", "Ring", 6, 12, 40, "suburban"), depAt("100", "Zoo", 11, 12, 45, "bus")},
+        // The lines whose colours are nearest to the blue backgrounds, the
+        // worst of them in the two rows that every design draws.
+        {depAt("U8", "Wittenau", 7, 12, 41), depAt("U6", "Alt-Mariendorf", 2, 12, 36),
+         depAt("S3", "Erkner", 15, 12, 49, "suburban"), depAt("U9", "Osloer Str.", 9, 12, 43)},
     };
     scenes[0][1].delaySeconds = 120;
     scenes[1][1].delaySeconds = 300;
@@ -1420,18 +1424,25 @@ static void test_designs_stay_readable_on_a_panel_of_32_steps() {
         for (const auto& rows : scenes) {
             Frame f;
             renderDepartures(f, s, rows, 4, clockAt(12, 34));
-            // From a dim room to full brightness nothing melts. 80 is the
-            // brightness a new device starts with, 230 the most there is.
-            for (int brightness : {30, 50, 80, 120, 180, 230}) {
+            // From a dim room to full brightness. 80 is the brightness a new
+            // device starts with, 230 the most there is.
+            //  - Nothing melts into white or into black, so no text is lost.
+            //  - Two dark colours can become one where the panel has few
+            //    steps left: in mvg and sbahn_berlin the box of a blue line
+            //    takes the colour of the blue around it, the U8 up to a
+            //    brightness of 62. From 63 on, and in every other design
+            //    from 30 on, no two colours that meet become one.
+            const bool boxOnBlue = style == Style::Mvg || style == Style::SbahnBerlin;
+            for (int brightness : {30, 50, 62, 63, 80, 120, 180, 230}) {
                 const DimmedEdges dimmed = dimmedEdges(f, brightness);
                 TEST_ASSERT_TRUE_MESSAGE(dimmed.edges > 500, styleId(style));  // the picture is not empty
-                TEST_ASSERT_EQUAL_INT_MESSAGE(0, dimmed.lost, styleId(style));
+                TEST_ASSERT_EQUAL_INT_MESSAGE(0, dimmed.lostAtBlackOrWhite, styleId(style));
+                if (!boxOnBlue || brightness >= 63) TEST_ASSERT_EQUAL_INT_MESSAGE(0, dimmed.lost, styleId(style));
             }
             // At the lowest brightness that can be asked for, a channel has
-            // three steps left. Two dark colours can then be one: the box of
-            // a line disappears in the blue of sbahn_berlin. But nothing
-            // melts into white or into black, so every text stays, and the
-            // picture as a whole holds.
+            // three steps left, and more boxes go that way. Still nothing
+            // melts into white or into black, and the picture as a whole
+            // holds: in these scenes at most a tenth of the edges are lost.
             const DimmedEdges darkest = dimmedEdges(f, 1);
             TEST_ASSERT_EQUAL_INT_MESSAGE(0, darkest.lostAtBlackOrWhite, styleId(style));
             TEST_ASSERT_TRUE_MESSAGE(darkest.lost * 10 <= darkest.edges, styleId(style));

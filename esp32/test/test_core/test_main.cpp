@@ -515,6 +515,39 @@ static void test_dimming_never_darkens_a_colour_when_brightness_rises() {
     }
 }
 
+// A colour darker than one step is shown in its own hue: its strongest
+// channel, every channel with at least half its light, and no other. (At the
+// lowest brightness, where the most colours are that dark.)
+static void test_dimming_shows_a_dark_colour_in_its_own_hue() {
+    core::Dimming table;
+    core::dimmingTable(core::kDimmingMinBrightness, table);
+    int dark = 0;
+    for (int strong = 1; strong < 32; strong++) {
+        if (table.steps[strong] >= core::kDimmingStep) continue;  // one step or more: not this rule
+        for (int weak = 0; weak <= strong; weak++) {
+            // Blue the strongest, red and green equally weaker.
+            const DimSteps steps = dimSteps((uint16_t)((weak << 11) | (weak << 6) | strong), table);
+            const int lit = 2u * table.light[weak] >= table.light[strong] ? 1 : 0;
+            TEST_ASSERT_EQUAL_INT(1, steps.b);
+            TEST_ASSERT_EQUAL_INT(lit, steps.r);
+            TEST_ASSERT_EQUAL_INT(lit, steps.g);
+            dark++;
+        }
+    }
+    TEST_ASSERT_TRUE(dark > 100);  // the rule was really asked
+
+    // The light row of kvb is a grey with a little more blue, not a blue...
+    const DimSteps light = dimSteps(rgb565(0x8A, 0x92, 0xAA), table);
+    TEST_ASSERT_EQUAL_INT(1, light.r);
+    TEST_ASSERT_EQUAL_INT(1, light.g);
+    TEST_ASSERT_EQUAL_INT(1, light.b);
+    // ...and the stripes between them are a blue, not a grey.
+    const DimSteps stripe = dimSteps(rgb565(0x0C, 0x1A, 0x50), table);
+    TEST_ASSERT_EQUAL_INT(0, stripe.r);
+    TEST_ASSERT_EQUAL_INT(0, stripe.g);
+    TEST_ASSERT_EQUAL_INT(1, stripe.b);
+}
+
 // The designs with a lit background (mvg, db, sbahn_berlin, kvb) draw white
 // on a dark blue. Its small parts of red and green must not be raised to the
 // level of the blue, or the blue turns grey and, on a dim panel, the same as
@@ -626,6 +659,7 @@ int main() {
     RUN_TEST(test_dimming_keeps_two_steps_at_the_lowest_brightness);
     RUN_TEST(test_dimming_drops_no_colour_and_adds_no_channel);
     RUN_TEST(test_dimming_never_darkens_a_colour_when_brightness_rises);
+    RUN_TEST(test_dimming_shows_a_dark_colour_in_its_own_hue);
     RUN_TEST(test_dimming_keeps_a_dark_blue_blue_and_apart_from_white);
     RUN_TEST(test_dimmed_colours_keep_their_hue);
     RUN_TEST(test_station_names_fold_to_ascii);

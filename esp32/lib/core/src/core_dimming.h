@@ -48,7 +48,8 @@ void dimmingTable(uint8_t brightness, Dimming& dimming);
 //  - A colour darker than one step is not dropped: it is shown at the lowest
 //    step in its own hue (its strongest channel, and every channel with at
 //    least half its light). Dim colours get coarser on a dark panel, but
-//    nothing that was drawn disappears.
+//    no colour that is lit goes dark. (Two colours next to each other can
+//    still become the same colour.)
 //  - More brightness never makes a channel of a colour darker.
 //  - Green takes part with five bits like red and blue (RGB565 has six for
 //    it), so that a grey stays grey at every brightness.
