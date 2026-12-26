@@ -1377,7 +1377,7 @@ struct DimmedEdges {
     int lostAtBlackOrWhite = 0;  // of those: with black or white on one side
 };
 static DimmedEdges dimmedEdges(const Frame& f, int brightness) {
-    uint16_t table[core::kDimmingLevels];
+    core::Dimming table;
     core::dimmingTable((uint8_t)brightness, table);
     DimmedEdges result;
     for (int y = 0; y < kHeight; y++) {
@@ -1451,7 +1451,7 @@ static void test_designs_stay_readable_on_a_panel_of_32_steps() {
                 if (f.get(x, y) == ground) filled++;
         TEST_ASSERT_TRUE_MESSAGE(filled > kWidth * kHeight / 2, styleId(style));  // it is the background
         for (int brightness : {1, 30, 80, 230}) {
-            uint16_t table[core::kDimmingLevels];
+            core::Dimming table;
             core::dimmingTable((uint8_t)brightness, table);
             const uint16_t shown = core::dimColor(ground, table);
             TEST_ASSERT_EQUAL_HEX16_MESSAGE(0, shown & 0xFFE0, styleId(style));  // no red, no green

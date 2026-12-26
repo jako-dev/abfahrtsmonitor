@@ -19,7 +19,7 @@ namespace core {
 // A colour channel has this many levels, in the picture and in the driver.
 const size_t kDimmingLevels = 32;
 
-// One step of the driver, in the units of the table.
+// One step of the driver, in the units of Dimming::steps.
 const uint16_t kDimmingStep = 256;
 
 // The lowest brightness the table is made for; anything lower, other than 0
@@ -27,24 +27,31 @@ const uint16_t kDimmingStep = 256;
 // black, and a text could not be told from a lit background.
 const uint8_t kDimmingMinBrightness = 13;
 
-// How much light each of a channel's 32 levels is to give at a brightness of
-// 0 (off) to 255 (full), in 1/256 of the driver's steps.
-//  - A level is turned into light with the CIE 1931 lightness curve. The
-//    other panel driver uses the same curve, so both boards show the same
-//    colours as far as 32 steps allow.
-//  - Brighter never becomes darker: the table only rises, with the level and
-//    with the brightness.
-void dimmingTable(uint8_t brightness, uint16_t table[kDimmingLevels]);
+// What dimmingTable() works out for one brightness, per level of a channel.
+struct Dimming {
+    // The light the level stands for, 0 to 65535, whatever the brightness.
+    // The CIE 1931 lightness curve, which the other panel driver uses too:
+    // both boards show the same colours as far as 32 steps allow.
+    uint16_t light[kDimmingLevels];
+    // That light at this brightness, in 1/256 of the driver's steps.
+    uint16_t steps[kDimmingLevels];
+};
+
+// The table for a brightness of 0 (off) to 255 (full). Brighter never
+// becomes darker: both columns only rise with the level, and the steps with
+// the brightness.
+void dimmingTable(uint8_t brightness, Dimming& dimming);
 
 // An RGB565 colour as the driver is to show it.
 //  - Every channel goes to its nearest step. A channel much weaker than the
 //    others rounds to off, which keeps a dark blue blue.
-//  - A colour too dark for even one step is not dropped: it is shown at the
-//    lowest step in its own hue (its strongest channel, and every channel at
-//    least half as strong). Dim colours get coarser on a dark panel, but
+//  - A colour darker than one step is not dropped: it is shown at the lowest
+//    step in its own hue (its strongest channel, and every channel with at
+//    least half its light). Dim colours get coarser on a dark panel, but
 //    nothing that was drawn disappears.
+//  - More brightness never makes a channel of a colour darker.
 //  - Green takes part with five bits like red and blue (RGB565 has six for
 //    it), so that a grey stays grey at every brightness.
-uint16_t dimColor(uint16_t rgb565, const uint16_t table[kDimmingLevels]);
+uint16_t dimColor(uint16_t rgb565, const Dimming& dimming);
 
 }  // namespace core

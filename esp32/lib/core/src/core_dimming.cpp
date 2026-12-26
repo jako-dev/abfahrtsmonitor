@@ -10,43 +10,52 @@ static float lightFor(float lightness) {
     return t * t * t;
 }
 
-void dimmingTable(uint8_t brightness, uint16_t table[kDimmingLevels]) {
+void dimmingTable(uint8_t brightness, Dimming& dimming) {
     const int top = (int)kDimmingLevels - 1;
     if (brightness != 0 && brightness < kDimmingMinBrightness) brightness = kDimmingMinBrightness;
     const float scale = (float)brightness / 255.0f;
     for (int level = 0; level <= top; level++) {
-        if (level == 0 || brightness == 0) {
-            table[level] = 0;
-            continue;
+        const float light = lightFor((float)level / (float)top);
+        dimming.light[level] = (uint16_t)(light * 65535.0f + 0.5f);
+
+        long steps = 0;
+        if (level != 0 && brightness != 0) {
+            steps = (long)(light * scale * (float)top * (float)kDimmingStep + 0.5f);
+            // Never 0 for a level that is lit: dimColor() tells "dark" from
+            // "off" by it.
+            if (steps < 1) steps = 1;
+            if (steps > (long)top * kDimmingStep) steps = (long)top * kDimmingStep;
         }
-        const float steps = lightFor((float)level / (float)top) * scale * (float)top;
-        long fine = (long)(steps * (float)kDimmingStep + 0.5f);
-        // Never 0 for a level that is lit: dimColor() tells "dark" from "off" by it.
-        if (fine < 1) fine = 1;
-        if (fine > (long)top * kDimmingStep) fine = (long)top * kDimmingStep;
-        table[level] = (uint16_t)fine;
+        dimming.steps[level] = (uint16_t)steps;
     }
 }
 
-uint16_t dimColor(uint16_t rgb565, const uint16_t table[kDimmingLevels]) {
+uint16_t dimColor(uint16_t rgb565, const Dimming& dimming) {
     // Green by the upper five of its six bits.
-    const uint16_t red = table[(rgb565 >> 11) & 0x1F];
-    const uint16_t green = table[(rgb565 >> 6) & 0x1F];
-    const uint16_t blue = table[rgb565 & 0x1F];
-    uint16_t strongest = red > green ? red : green;
+    const unsigned red = (rgb565 >> 11) & 0x1F;
+    const unsigned green = (rgb565 >> 6) & 0x1F;
+    const unsigned blue = rgb565 & 0x1F;
+    unsigned strongest = red > green ? red : green;
     if (blue > strongest) strongest = blue;
 
-    const uint16_t half = kDimmingStep / 2;
     uint8_t r, g, b;
-    if (strongest >= half) {
-        r = (uint8_t)((red + half) / kDimmingStep);
-        g = (uint8_t)((green + half) / kDimmingStep);
-        b = (uint8_t)((blue + half) / kDimmingStep);
+    if (dimming.steps[strongest] >= kDimmingStep) {
+        const unsigned half = kDimmingStep / 2;
+        r = (uint8_t)((dimming.steps[red] + half) / kDimmingStep);
+        g = (uint8_t)((dimming.steps[green] + half) / kDimmingStep);
+        b = (uint8_t)((dimming.steps[blue] + half) / kDimmingStep);
+    } else if (dimming.steps[strongest] != 0) {
+        // Darker than one step: the colour as it would be with its strongest
+        // channel at exactly one step. That is decided by the light of the
+        // levels, not by the brightness, and at one step both rules say the
+        // same: a channel never goes out again while the brightness is
+        // turned up.
+        const uint32_t most = dimming.light[strongest];
+        r = (2u * dimming.light[red] >= most) ? 1 : 0;
+        g = (2u * dimming.light[green] >= most) ? 1 : 0;
+        b = (2u * dimming.light[blue] >= most) ? 1 : 0;
     } else {
-        // Too dark for one step (or black, where nothing is lit).
-        r = (red != 0 && 2 * red >= strongest) ? 1 : 0;
-        g = (green != 0 && 2 * green >= strongest) ? 1 : 0;
-        b = (blue != 0 && 2 * blue >= strongest) ? 1 : 0;
+        r = g = b = 0;  // black, or the panel is off
     }
     // Green back into its six-bit field: the step in the upper five bits,
     // which are the ones a driver with five bits per channel shows. The
