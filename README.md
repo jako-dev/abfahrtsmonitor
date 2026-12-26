@@ -618,12 +618,16 @@ On the **MatrixPortal S3**, put the board into its bootloader for the first
 upload: hold BOOT, press RESET, release BOOT. When the upload has finished,
 press RESET to start the firmware. Later uploads often work without the
 buttons; if the upload cannot find the board, use them again.
-The upload replaces what the board shipped with (CircuitPython and Adafruit's
-UF2 bootloader, the drive that appears after a double-click on RESET) with
+The upload replaces what the board shipped with (Adafruit's demo program and
+its UF2 bootloader, the drive that appears after a double-click on RESET) with
 the firmware and the standard ESP32 bootloader: only that one can go back to
 the previous firmware after a failed update. Adafruit's guide has a
 [factory reset image](https://learn.adafruit.com/adafruit-matrixportal-s3/factory-reset)
 that restores the original state.
+The serial port of this board is its own USB socket, so nothing the firmware
+prints before the monitor is connected can be seen. The firmware therefore
+repeats its first two lines, the firmware version and whether the panel
+driver started, each time a monitor connects.
 
 Every push that touches `esp32/` is also built by the **Build & Release
 Firmware** workflow, which keeps the images of both boards
@@ -878,9 +882,9 @@ declared in `esp32/platformio.ini`.
 
 | Problem | What to check |
 |---------|---------------|
-| Panel stays dark | 5 V power; shared GND with the board; night mode; panel driver chip (see [Components](#components)); the serial monitor says at start whether the panel driver came up |
+| Panel stays dark | 5 V power; shared GND with the board; night mode; panel driver chip (see [Components](#components)); whether the panel driver started: the serial monitor says so at start, and so does `panel_started` in `http://abfahrtsmonitor.local/api/status` |
 | Left and right half of the picture are swapped | The panels are chained in the other order: the board belongs on the right-hand panel, seen from the front |
-| WiFi keeps dropping on a MatrixPortal S3 | Make sure the build uses Protomatter (the default); the serial monitor names the panel driver at start. See [Components](#components) |
+| WiFi keeps dropping on a MatrixPortal S3 | Make sure the build uses Protomatter (the default): `panel_driver` in `http://abfahrtsmonitor.local/api/status` and the serial monitor name the driver. See [Components](#components) |
 | Garbled display | HUB75 wiring, loose jumpers |
 | "Warte auf Daten..." does not go away | No station added, no internet, or the data source is down. The serial monitor shows the HTTP status |
 | Blinking dot in the bottom right corner | No successful poll for more than five minutes. Check WiFi and internet |

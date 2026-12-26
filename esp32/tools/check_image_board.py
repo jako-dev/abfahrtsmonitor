@@ -13,6 +13,7 @@ on each image it builds and fails rather than publish one of those.
 CHIP is the chip the board carries: esp32 or esp32s3.
 Exit code 0 if the image is right, 1 with the reason otherwise.
 """
+import re
 import sys
 
 # Must match esp32/lib/core/src/core_image.h and core_image.cpp.
@@ -23,6 +24,9 @@ APP_DESC_MAGIC = bytes([0x32, 0x54, 0xCD, 0xAB])
 MARKER_OFFSET = 0x120
 MARKER_MAGIC = b"AFMBOARD"
 MARKER_BOARD_SIZE = 24
+# A board ID as the devices accept it (core::isValidBoardId): a device takes
+# an ID outside this for no marker at all.
+BOARD_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 # esp_chip_id_t in ESP-IDF (components/bootloader_support/include/esp_app_format.h)
 CHIP_IDS = {"esp32": 0x0000, "esp32s3": 0x0009}
@@ -51,6 +55,8 @@ def check(image: bytes, board: str, chip: str) -> str:
         return f"the board field of the marker is not NUL-terminated and NUL-padded: {field!r}"
     if name.decode("ascii", "replace") != board:
         return f"the image is marked for board '{name.decode('ascii', 'replace')}', expected '{board}'"
+    if not BOARD_ID.fullmatch(board):
+        return f"'{board}' is not a board ID the devices accept (a-z, 0-9 and '-', not starting with '-')"
     return ""
 
 

@@ -12,10 +12,15 @@
 
 namespace panel {
 
-// Starts the driver with a dark panel. False if it could not start; the
-// reason is in the serial log and the other functions then do nothing, so
-// the device still comes up and can be reached through the portal.
+// Starts the driver with a dark panel. False if it could not start: the
+// other functions then do nothing, so the device still comes up and can be
+// reached through the portal.
 bool begin();
+
+// Why begin() failed, in a few words; an empty string otherwise. begin()
+// itself prints nothing: main.cpp reports the result, on the serial log and
+// in /api/status.
+const char* startError();
 
 // The library in use, for the serial log and /api/status.
 const char* driverName();

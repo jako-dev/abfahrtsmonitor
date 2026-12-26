@@ -32,21 +32,27 @@ static_assert(PANEL_HEIGHT == 32, "the address lines above are those of a panel 
 // the picture in, so it must never be called on a driver that did not start.
 static Adafruit_Protomatter* matrix = nullptr;
 static uint8_t levels[core::kDimmingLevels];
+static const char* startErrorText = "";
 
 const char* driverName() { return "Adafruit Protomatter"; }
+const char* startError() { return startErrorText; }
 
 bool begin() {
     core::dimmingTable(255, levels);
 
-    // Width of the whole chain, 6 bit planes (the most the driver has), one
-    // chain of panels, two buffers so that a picture is swapped in whole.
+    // Width of the whole chain, 5 bit planes, one chain of panels, two
+    // buffers so that a picture is swapped in whole.
+    // Five planes are the 32 levels per colour that dimColor() hands over.
+    // The driver has a sixth, but it would add no level and halve the
+    // refresh rate, which for a chain this wide is then below 100 Hz.
     Adafruit_Protomatter* created = new Adafruit_Protomatter(
-        MATRIX_WIDTH, 6, 1, rgbPins, sizeof(addressPins), addressPins,
+        MATRIX_WIDTH, 5, 1, rgbPins, sizeof(addressPins), addressPins,
         CLK_PIN, LAT_PIN, OE_PIN, true);
     const ProtomatterStatus status = created->begin();
     if (status != PROTOMATTER_OK) {
-        // 1: pins the driver cannot use together, 2: out of memory, 3: bad argument
-        Serial.printf("[Panel] The panel driver could not start (Protomatter status %d)\n", (int)status);
+        startErrorText = status == PROTOMATTER_ERR_PINS     ? "pins the driver cannot use together"
+                         : status == PROTOMATTER_ERR_MALLOC ? "not enough memory"
+                                                            : "bad argument";
         delete created;
         return false;
     }

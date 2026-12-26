@@ -15,8 +15,10 @@
 namespace panel {
 
 static MatrixPanel_I2S_DMA* matrix = nullptr;
+static const char* startErrorText = "";
 
 const char* driverName() { return "ESP32-HUB75-MatrixPanel-DMA"; }
+const char* startError() { return startErrorText; }
 
 bool begin() {
     HUB75_I2S_CFG mxconfig(PANEL_WIDTH, PANEL_HEIGHT, PANELS_NUMBER);
@@ -45,7 +47,7 @@ bool begin() {
     // call to a panel that was not started.
     matrix = new MatrixPanel_I2S_DMA(mxconfig);
     if (!matrix->begin()) {
-        Serial.println("[Panel] The panel driver could not start (not enough memory?)");
+        startErrorText = "not enough memory?";  // the library gives no reason
         return false;
     }
     matrix->clearScreen();

@@ -268,7 +268,10 @@ volatile int fwProgress = 0;                 // percent
 const char* volatile fwError = "";           // machine-readable reason
 
 // Manual upload (/api/firmware/upload)
-bool uploadActive = false;                   // an upload request is in progress
+// One upload at a time. The server handles several connections at once, so
+// everything below belongs to one request: the one that began the upload.
+// A request that arrives meanwhile is turned away (see the handler).
+AsyncWebServerRequest* uploadOwner = nullptr;  // null: no upload in progress
 const char* uploadError = nullptr;           // set when the upload must be refused
 uint8_t uploadSignature[FW_MAX_SIGNATURE_SIZE];
 size_t uploadSignatureLength = 0;
@@ -282,6 +285,19 @@ bool uploadWriting = false;                  // the image passed and is being wr
 // passes; both of that endpoint's callbacks consult it (see the handler).
 bool otaUploadAuthorized = false;
 
+// Marks a request whose upload was turned away because another one was
+// under way. A request attribute, so it lasts exactly as long as the request;
+// the server finds attributes by the address of the name, hence one array.
+static const char UPLOAD_TURNED_AWAY[] = "upload-turned-away";
+
+// Gives up the image the upload has been writing, if any. Only ever its own:
+// an online update in loop() goes through the same Update object and must
+// not be aborted from here.
+static void abandonUploadedImage() {
+    if (uploadWriting && Update.isRunning()) Update.abort();
+    uploadWriting = false;
+}
+
 unsigned long lastScrollTime = 0;
 unsigned long lastWifiCheck = 0;
 int scrollOffset = 0;
@@ -289,6 +305,8 @@ bool ntpSynced = false;
 
 // ===== Forward Declarations =====
 void setupMatrix();
+static void printFirmwareLine();
+static void printPanelLine();
 void applyBrightness();
 void setupAP();
 void setupWebServer();
@@ -324,7 +342,7 @@ float formCoordinate(AsyncWebServerRequest* request, const char* name);
 void setup() {
     Serial.begin(115200);
     Serial.println("\n=== Abfahrtsmonitor Starting ===");
-    Serial.printf("Firmware %s for %s (%s)\n", FW_VERSION, BOARD_NAME, boardId());
+    printFirmwareLine();
 
     // Factory reset button
     pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
@@ -387,6 +405,19 @@ static void loopPass() {
         if (pendingFactoryReset) factoryReset();
         else ESP.restart();
     }
+
+#if ARDUINO_USB_CDC_ON_BOOT
+    // The serial port of this board is the chip's own USB. Whatever is
+    // printed while no monitor is connected is lost, and that always includes
+    // the first moments after a start: say those lines again once one is.
+    static bool monitorConnected = false;
+    const bool monitorNow = (bool)Serial;
+    if (monitorNow && !monitorConnected) {
+        printFirmwareLine();
+        printPanelLine();
+    }
+    monitorConnected = monitorNow;
+#endif
 
     // A brightness chosen in the portal
     if (brightnessDirty) {
@@ -525,12 +556,28 @@ static void loopPass() {
 // changed: see presentFrame().
 static bool panelStale = true;
 
+// Whether the panel driver came up; /api/status reports it too.
+static bool panelStarted = false;
+
+// The first lines of every start: which firmware this is and whether the
+// panel driver runs. On a board whose serial port is the chip's own USB they
+// are said again when a monitor connects (see loopPass()).
+static void printFirmwareLine() {
+    Serial.printf("Firmware %s for %s (%s)\n", FW_VERSION, BOARD_NAME, boardId());
+}
+static void printPanelLine() {
+    if (panelStarted) {
+        Serial.printf("[Panel] %s\n", panel::driverName());
+    } else {
+        Serial.printf("[Panel] %s could not start: %s\n", panel::driverName(), panel::startError());
+    }
+}
+
 void setupMatrix() {
     frameLock = xSemaphoreCreateMutex();
     stateLock = xSemaphoreCreateRecursiveMutex();
-    if (panel::begin()) {
-        Serial.printf("[Panel] %s\n", panel::driverName());
-    }
+    panelStarted = panel::begin();
+    printPanelLine();
     panel::setBrightness(80);  // Default, overridden after loadSettings()
 }
 
@@ -816,6 +863,8 @@ void setupWebServer() {
         doc["board_name"] = BOARD_NAME;
         doc["reset_button"] = RESET_BUTTON_NAME;
         doc["panel_driver"] = panel::driverName();
+        doc["panel_started"] = panelStarted;
+        if (!panelStarted) doc["panel_error"] = panel::startError();
         doc["time_valid"] = timeIsValid();
         doc["wifi_rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
         doc["reset_reason"] = (int)esp_reset_reason();
@@ -1408,18 +1457,23 @@ void setupWebServer() {
         // Response handler (called after upload completes)
         [](AsyncWebServerRequest* request) {
             StateGuard state;
-            bool wasActive = uploadActive;
-            uploadActive = false;
+            if (request != uploadOwner) {
+                // Not the request the upload state belongs to: it carried no
+                // file at all, or it arrived while another upload was under
+                // way and was turned away. Nothing has been checked yet.
+                if (!guardWrite(request)) return;
+                if (request->hasAttribute(UPLOAD_TURNED_AWAY)) {
+                    request->send(409, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
+                } else {
+                    request->send(400, "application/json", "{\"ok\":false,\"error\":\"no_file\"}");
+                }
+                return;
+            }
+            uploadOwner = nullptr;
             // If the request was refused, the upload handler below already
             // answered via guardWrite() — a second response to the same
             // request is unsafe, so just stop here.
-            if (wasActive && !otaUploadAuthorized) return;
-            if (!wasActive) {
-                // No file part at all: nothing has been checked yet.
-                if (!guardWrite(request)) return;
-                request->send(400, "application/json", "{\"ok\":false,\"error\":\"no_file\"}");
-                return;
-            }
+            if (!otaUploadAuthorized) return;
             if (uploadError != nullptr) {
                 request->send(400, "application/json", "{\"ok\":false,\"error\":\"" + String(uploadError) + "\"}");
             } else if (Update.hasError()) {
@@ -1433,19 +1487,30 @@ void setupWebServer() {
         },
         // Upload handler (called for each chunk of each file)
         [](AsyncWebServerRequest* request, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
-            if (!uploadActive) {
+            if (request != uploadOwner) {
+                // A request that arrives while another one's upload is under
+                // way is turned away for good: its files are dropped and its
+                // response says "busy". It must never continue, answer for
+                // or abort an upload that passed someone else's password
+                // check.
+                if (request->hasAttribute(UPLOAD_TURNED_AWAY)) return;
+                if (uploadOwner != nullptr) {
+                    request->setAttribute(UPLOAD_TURNED_AWAY, true);
+                    return;
+                }
                 // First chunk of this request. Checked once per upload,
                 // before a single byte is written to flash.
-                uploadActive = true;
+                uploadOwner = request;
                 uploadError = nullptr;
                 uploadSignatureLength = 0;
                 uploadWriting = false;
                 otaUploadAuthorized = guardWrite(request);
                 // A connection that drops half-way must not leave a
                 // half-written update or a stale "in progress" behind.
-                request->onDisconnect([]() {
-                    uploadActive = false;
-                    if (Update.isRunning()) Update.abort();
+                request->onDisconnect([request]() {
+                    if (request != uploadOwner) return;  // answered: nothing left to clean up
+                    uploadOwner = nullptr;
+                    abandonUploadedImage();
                 });
             }
             if (!otaUploadAuthorized || uploadError != nullptr) return;
@@ -1464,8 +1529,7 @@ void setupWebServer() {
             if (index == 0) {
                 Serial.printf("[OTA] Upload start: %s\n", filename.c_str());
                 // A second image in the same request starts over.
-                if (Update.isRunning()) Update.abort();
-                uploadWriting = false;
+                abandonUploadedImage();
                 uploadHead.reset();
             }
             if (!uploadWriting) {
@@ -1489,6 +1553,10 @@ void setupWebServer() {
                     uploadError = verdict == core::IMAGE_WRONG_BOARD ? "wrong_board" : "not_firmware";
                     return;
                 }
+                if (Update.isRunning()) {
+                    uploadError = "busy";  // an online update is being installed
+                    return;
+                }
                 if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
                     Serial.printf("[OTA] Begin failed: %s\n", Update.errorString());
                     uploadError = "flash_failed";
@@ -1500,7 +1568,7 @@ void setupWebServer() {
                 mbedtls_sha256_update_ret(&uploadSha, uploadHead.bytes, uploadHead.length);
                 if (Update.write(uploadHead.bytes, uploadHead.length) != uploadHead.length) {
                     Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
-                    Update.abort();
+                    abandonUploadedImage();
                     uploadError = "flash_failed";
                     return;
                 }
@@ -1509,7 +1577,7 @@ void setupWebServer() {
                 mbedtls_sha256_update_ret(&uploadSha, data, len);
                 if (Update.write(data, len) != len) {
                     Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
-                    Update.abort();
+                    abandonUploadedImage();
                     uploadError = "flash_failed";
                     return;
                 }
@@ -1523,7 +1591,7 @@ void setupWebServer() {
                 if (fwverify::signatureRequired(UPDATE_PUBLIC_KEY_PEM) &&
                     !fwverify::verifyDigest(UPDATE_PUBLIC_KEY_PEM, digest, uploadSignature, uploadSignatureLength)) {
                     Serial.println("[OTA] Upload refused: signature missing or wrong");
-                    Update.abort();
+                    abandonUploadedImage();
                     uploadError = uploadSignatureLength == 0 ? "signature_missing" : "bad_signature";
                     return;
                 }
@@ -1532,6 +1600,7 @@ void setupWebServer() {
                 } else {
                     Serial.printf("[OTA] Upload end failed: %s\n", Update.errorString());
                 }
+                uploadWriting = false;  // either way the update is no longer running
             }
         }
     );
