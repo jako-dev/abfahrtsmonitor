@@ -29,9 +29,14 @@
     const VIEW_MODES = ['single', 'split', 'journey', 'map', 'led'];
     const RADAR_INTERVAL_MS = 30000; // Live vehicle poll — one request per tick
     const KIOSK_REVEAL_MS = 6000;       // Touch: how long a tap keeps the kiosk controls on screen
-    const KIOSK_REVEAL_DELAY_MS = 350;  // …and how long after the tap they appear (see revealKioskControls)
     const KIOSK_DOUBLE_TAP_MS = 400;    // Two taps this close in time…
     const KIOSK_DOUBLE_TAP_PX = 40;     // …and in place leave kiosk mode
+    // How long after a tap the controls appear (see revealKioskControls).
+    // Longer than the double-tap time: the second tap of a double tap must
+    // never meet a control that has just come up under the finger.
+    const KIOSK_REVEAL_DELAY_MS = KIOSK_DOUBLE_TAP_MS + 50;
+    const KIOSK_REVEAL_GRACE_MS = 300;  // A control that has only just come up was not aimed at: it ignores clicks this long
+    const KIOSK_EXIT_FALLBACK_MS = 300; // Leave kiosk mode anyway if the double tap's click never comes
     // The API's own maximum. Anything lower and a busy viewport comes back as
     // an arbitrary subset that differs on every poll — which looked like
     // vehicles randomly appearing and vanishing, and like a journey's later
@@ -97,7 +102,9 @@
     let kioskRevealTimer = null;
     let kioskRevealDelay = null;
     let kioskOpenTimer = null;      // Kiosk mode: what a click would open waits here (openUnlessLeavingKiosk)
-    let swallowClickUntil = 0;      // The click of the tap that left kiosk mode is dropped until then
+    let kioskExitTimer = null;      // A double tap was seen; kiosk mode ends with its click (leaveKioskWithClick)
+    let swallowClickUntil = 0;      // …and that click is dropped: until then, the next click does nothing
+    let kioskRevealedAt = -Infinity; // When a tap last brought the kiosk controls up
     let mapHasRoutes = false;
     // The box the vehicles on screen were actually fetched for. Panning away
     // from it is what makes the reload offer meaningful.
@@ -929,11 +936,7 @@
                     e.timeStamp - previous.time < KIOSK_DOUBLE_TAP_MS &&
                     Math.hypot(e.clientX - previous.x, e.clientY - previous.y) < KIOSK_DOUBLE_TAP_PX) {
                     lastKioskTap = null;
-                    // This tap's click is still to come. By then the header
-                    // controls are back, and it would press whichever of
-                    // them now lies under the finger.
-                    swallowClickUntil = performance.now() + KIOSK_DOUBLE_TAP_MS;
-                    exitKioskMode();
+                    leaveKioskWithClick();
                     return;
                 }
             }
@@ -943,10 +946,25 @@
         // On window and in the capture phase, so it runs before every other
         // click handler of the page.
         window.addEventListener('click', (e) => {
+            // A newer click replaces what an earlier one was about to open.
+            clearTimeout(kioskOpenTimer);
+            // Two slow taps: the controls came up between them, and the
+            // second tap was on its way to the same spot before they did.
+            if (state.kioskMode && performance.now() - kioskRevealedAt < KIOSK_REVEAL_GRACE_MS &&
+                e.target instanceof Element && e.target.closest('.display-header')) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
             if (performance.now() >= swallowClickUntil) return;
             swallowClickUntil = 0;
             e.preventDefault();
             e.stopImmediatePropagation();
+            if (kioskExitTimer !== null) {
+                clearTimeout(kioskExitTimer);
+                kioskExitTimer = null;
+                exitKioskMode();
+            }
         }, true);
 
         // A mouse or trackpad on a device whose own pointer is the finger (a
@@ -2883,6 +2901,8 @@
         clearTimeout(kioskRevealTimer);
         clearTimeout(kioskRevealDelay);
         clearTimeout(kioskOpenTimer);
+        clearTimeout(kioskExitTimer);
+        kioskExitTimer = null;
         document.body.classList.remove('kiosk-mode', 'kiosk-reveal');
         dom.kioskToggle.checked = false;
         saveState();
@@ -2912,12 +2932,33 @@
             document.body.classList.add('kiosk-reveal');
         } else {
             kioskRevealDelay = setTimeout(() => {
-                if (state.kioskMode) document.body.classList.add('kiosk-reveal');
+                if (!state.kioskMode) return;
+                if (!document.body.classList.contains('kiosk-reveal')) kioskRevealedAt = performance.now();
+                document.body.classList.add('kiosk-reveal');
             }, KIOSK_REVEAL_DELAY_MS);
         }
         kioskRevealTimer = setTimeout(() => {
             document.body.classList.remove('kiosk-reveal');
         }, KIOSK_REVEAL_MS);
+    }
+
+    /**
+     * A double tap leaves kiosk mode, but not in the middle of the tap. The
+     * second tap is not over at pointerup: its mouse events, the focus and
+     * the click follow. Leaving right away brings the header controls back
+     * and moves the page under the finger, and the rest of the tap would go
+     * to whatever lies there then: a view button would be pressed, a text
+     * field would take the focus and bring up the keyboard. So kiosk mode
+     * ends with that click, and the click itself does nothing.
+     */
+    function leaveKioskWithClick() {
+        clearTimeout(kioskOpenTimer);
+        swallowClickUntil = performance.now() + KIOSK_DOUBLE_TAP_MS;
+        clearTimeout(kioskExitTimer);
+        kioskExitTimer = setTimeout(() => {
+            kioskExitTimer = null;
+            exitKioskMode();
+        }, KIOSK_EXIT_FALLBACK_MS);
     }
 
     /**
