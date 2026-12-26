@@ -22,6 +22,8 @@ const SHELL_FILES = [
     './index.html',
     './manifest.json',
     './css/styles.css',
+    './css/compact.css',
+    './js/embed.js',
     './js/motis.js',
     './js/api.js',
     './js/config.js',

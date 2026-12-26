@@ -25,6 +25,11 @@
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="css/styles.css">
+    <!-- Compact mode: the same app in a short or a narrow box. The media
+         attribute is the condition for a top-level page; js/embed.js swaps in
+         the wider one for a page inside a frame (a Home Assistant card). -->
+    <link rel="stylesheet" href="css/compact.css" id="compact-css" media="(max-height: 760px)">
+    <script src="js/embed.js"></script>
 </head>
 <body>
     <div id="app">
