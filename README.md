@@ -18,6 +18,10 @@ that can be used independently:
 |---|---|
 | ![The LED view, emulating the 128×32 matrix](docs/images/led.png) | ![Map with live vehicles](docs/images/map.jpg) |
 
+On a phone: the board, the journey planner and the settings.
+
+![The web app on a phone: departure board, journey planner and settings](docs/images/phone.png)
+
 The user interface is in German. Inspired by
 [T-Skylt](https://shop.t-skylt.se/products/t-skylt-x-silver-metallic).
 
@@ -86,8 +90,14 @@ The user interface is in German. Inspired by
 - Five views one click apart in the header: board, split, journey, map and an
   LED view that emulates the 128×32 matrix of the hardware display
 - Two themes, *Dunkel* and *Modern*
-- Kiosk mode for wall-mounted tablets: hides header and footer (leave it with a
-  double-click or Escape)
+- Fits the screen it is on. On a phone the views are a full-width bar, every
+  control is finger-sized, the settings open full screen and long destinations
+  wrap instead of being cut off. A tablet gets the full board with clock and
+  kiosk button, in portrait and in landscape. Notch and home indicator are
+  left free
+- Kiosk mode for wall-mounted tablets: hides header and footer. Leave it with
+  a double-click, a double tap or Escape; on a touch screen a single tap brings
+  the controls back for a few seconds
 - Four data sources: Transitous (nationwide, the default), DB, BVG or VBB
 - Installable as a standalone app; a service worker caches the app shell.
   Departure data is never cached and always needs a connection
@@ -291,6 +301,13 @@ aspect_ratio: 50%
 `kiosk=1` drops the header and footer so only the departure board is left, and
 each card can carry its own stations — the same Home Assistant instance can show
 different stops on different dashboards without any of them interfering.
+
+Inside a card the app switches to its compact layout by itself: one header
+row, tighter rows, no clock and no footer. That happens whenever the card is
+shorter than 761 px or narrower than 621 px, so a card on a phone dashboard and
+a card on a wall tablet both show as many departures as fit. Opened as a page
+of its own, the same layout is used on phones only (`css/compact.css` lists the
+exact sizes).
 
 ### Data sources
 
@@ -565,7 +582,8 @@ falls back to the setup network.
 ### Settings
 
 Everything below is changed on the configuration page and stored on the
-device. No reflashing is needed.
+device. No reflashing is needed. The page works on any screen: one column on a
+phone, two on a tablet or a phone held sideways, three on a desktop.
 
 | Setting | Options |
 |---------|---------|
@@ -710,8 +728,11 @@ abfahrtsmonitor/
 ├── manifest.json           # Web app manifest (install as app)
 ├── service-worker.js       # App-shell cache (never caches live data)
 ├── icons/                  # App icons (192/512/apple-touch)
-├── css/styles.css          # Themes, layout, line colours
+├── css/
+│   ├── styles.css          # Themes, layout, line colours, touch sizes
+│   └── compact.css         # Compact mode: phones, short windows, Home Assistant cards
 ├── js/
+│   ├── embed.js            # Runs first: picks the compact-mode condition for a page inside a frame
 │   ├── api.js              # Data source registry + transport.rest client
 │   ├── motis.js            # Transitous (MOTIS) adapter
 │   ├── config.js           # config.json + URL parameter config
