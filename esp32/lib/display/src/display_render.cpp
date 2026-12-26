@@ -92,8 +92,11 @@ void drawMatrixRow(Frame& frame, const DepartureView& d, int y) {
 
 const char kNow[] = "sofort";
 const char kUnknown[] = "--";
-// The widest a line name gets in the normal-sized font before it is cut.
-const int kMonoMaxLineWidth = 50;
+// The widest a line name gets in the normal-sized font before it is cut:
+// nine glyphs of five columns and the gaps between them. The data sources
+// hand over labels of up to nine characters and take care not to cut a
+// train's number ("ICE 10056"), so that much is drawn whole.
+const int kMonoMaxLineWidth = 9 * 5 + 8;
 
 // "S+U Rathaus Spandau" without its "S+U ": the mark for the kind of station
 // in front of a destination is the first thing to go when room is short.

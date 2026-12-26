@@ -211,6 +211,21 @@ static void test_narrow_font_draws_capitals_and_base_letters() {
     TEST_ASSERT_TRUE(sameFrame(eszett, s));
 }
 
+// The narrow font takes the German umlauts from a table of its own (the wide
+// font has glyphs for them, so they never reach the folding in lib/core).
+static void test_narrow_font_draws_every_umlaut_as_its_base_letter() {
+    static const char* const kPairs[][2] = {
+        {"Ä", "A"}, {"Ö", "O"}, {"Ü", "U"}, {"ä", "A"}, {"ö", "O"}, {"ü", "U"}, {"ß", "S"},
+    };
+    for (const auto& pair : kPairs) {
+        Frame umlaut, base;
+        drawText(umlaut, pair[0], 0, 0, 0xFFFF, kNarrow);
+        drawText(base, pair[1], 0, 0, 0xFFFF, kNarrow);
+        TEST_ASSERT_TRUE_MESSAGE(litPixels(base) > 0, pair[1]);
+        TEST_ASSERT_TRUE_MESSAGE(sameFrame(umlaut, base), pair[0]);
+    }
+}
+
 static void test_wide_font_is_proportional_with_lower_case() {
     TEST_ASSERT_EQUAL_INT(5, textWidth("A", kWide));
     TEST_ASSERT_EQUAL_INT(3, textWidth("i", kWide));
@@ -638,8 +653,9 @@ static void test_rendering_starts_from_a_clean_frame() {
 }
 
 // Whatever the destination and however long the line name: the destination
-// keeps two dark columns to the line on its left and to the time on its
-// right, and changes neither of them.
+// keeps its dark columns to the line on its left and to the time on its
+// right (two in the matrix design, three in the one-colour designs), and
+// changes neither of them.
 static void test_destination_never_runs_into_line_or_time() {
     static const char* const kDirections[] = {
         "S+U Rathaus Spandau",
@@ -704,7 +720,9 @@ static void test_destination_never_runs_into_line_or_time() {
                             }
                         }
                         if (last < 0) continue;  // no room for any of it
-                        for (int x = first - 2; x <= last + 2; x++) {
+                        // The dark columns each design keeps on both sides.
+                        const int gap = isMonochrome(style) ? 3 : 2;
+                        for (int x = first - gap; x <= last + gap; x++) {
                             TEST_ASSERT_FALSE_MESSAGE(columnLit(bare, x), what.c_str());
                         }
                     }
@@ -716,6 +734,54 @@ static void test_destination_never_runs_into_line_or_time() {
 
 // A line name of any length leaves the time where it is and room for a
 // destination.
+// The data sources hand over labels of up to nine characters and never cut a
+// train's number. Every design draws such a label whole: "TGV 9876." would be
+// another train.
+static void test_nine_character_line_names_are_drawn_whole() {
+    static const char* const kLabels[] = {"WWWWWWWWW", "TGV 98765", "ICE 10056", "RE 123456"};
+    for (Style style : kAllStyles) {
+        const Settings s = settingsFor(style);
+        const TextStyle font = style == Style::LedMatrix ? kNarrow : kWide;
+        // The matrix design draws the name one column into its badge.
+        const int x0 = style == Style::LedMatrix ? 1 : 0;
+        for (const char* label : kLabels) {
+            const DepartureView row[] = {dep(label, "", 5)};
+            Frame f;
+            renderDepartures(f, s, row, 1, kIdle);
+
+            // The same text drawn on its own, at the place and in the colour
+            // the design used: the first glyph of every label has ink in its
+            // top left corner or right below it.
+            const int width = textWidth(label, font);
+            auto litInLabelColumns = [&](int y) {
+                for (int x = 0; x < x0 + width; x++)
+                    if (f.get(x, y) != kBlack) return true;
+                return false;
+            };
+            int y0 = 0;
+            while (y0 < kHeight && !litInLabelColumns(y0)) y0++;
+            if (style == Style::LedMatrix) y0++;  // the badge starts a row above the text
+            TEST_ASSERT_TRUE_MESSAGE(y0 + textHeight(font) <= kHeight, label);
+            Color ink = kBlack;
+            const Color paper = style == Style::LedMatrix ? f.get(0, y0) : kBlack;
+            for (int y = y0; y < y0 + textHeight(font) && ink == kBlack; y++)
+                for (int x = x0; x < x0 + width && ink == kBlack; x++)
+                    if (f.get(x, y) != paper) ink = f.get(x, y);
+            TEST_ASSERT_TRUE_MESSAGE(ink != kBlack || paper != kBlack, label);
+
+            Frame alone;
+            drawText(alone, label, x0, y0, 0xFFFF, font);
+            for (int y = y0; y < y0 + textHeight(font); y++) {
+                for (int x = x0; x < x0 + width; x++) {
+                    const bool expected = alone.get(x, y) != kBlack;
+                    const bool drawn = f.get(x, y) == ink && ink != paper;
+                    TEST_ASSERT_EQUAL_MESSAGE(expected, drawn, label);
+                }
+            }
+        }
+    }
+}
+
 static void test_long_line_names_are_cut() {
     for (Style style : kAllStyles) {
         const Settings s = settingsFor(style);
@@ -1032,6 +1098,7 @@ int main(int, char**) {
     RUN_TEST(test_glyphs_survive_malformed_utf8);
     RUN_TEST(test_narrow_font_is_fixed_width);
     RUN_TEST(test_narrow_font_draws_capitals_and_base_letters);
+    RUN_TEST(test_narrow_font_draws_every_umlaut_as_its_base_letter);
     RUN_TEST(test_wide_font_is_proportional_with_lower_case);
     RUN_TEST(test_every_wide_glyph_is_drawn);
     RUN_TEST(test_big_text_is_twice_the_size);
@@ -1060,6 +1127,7 @@ int main(int, char**) {
     RUN_TEST(test_designs_show_their_number_of_rows);
     RUN_TEST(test_rendering_starts_from_a_clean_frame);
     RUN_TEST(test_destination_never_runs_into_line_or_time);
+    RUN_TEST(test_nine_character_line_names_are_drawn_whole);
     RUN_TEST(test_long_line_names_are_cut);
     RUN_TEST(test_platform_design_layout);
     RUN_TEST(test_platform_design_wraps_long_destinations);

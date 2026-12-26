@@ -793,7 +793,7 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
 | A station is marked *Andere Datenquelle* | It was saved with another data source and is not shown. Click *Stationen übertragen*, or search for it again |
 | A station is marked *Kennung veraltet* | Transitous renamed the dataset the station's ID came from. The display keeps working by the station's position; *Stationen übertragen* fetches the new ID |
-| No delays shown on Transitous | The feed for that operator carries no real time. In Berlin, use BVG or VBB |
+| No delays shown | Only the `led_matrix` design marks a delay (red minutes when more than two minutes late); the one-colour designs show the real-time minutes without a mark. On Transitous the feed for that operator may carry no real time: in Berlin, use BVG or VBB |
 | Departures stopped after an update or a source change | The serial monitor shows the HTTP status or the TLS error of each request |
 | Update check finds a release but cannot install it | The release has no `abfahrtsmonitor.bin` asset |
 
@@ -842,9 +842,10 @@ port 80 to the internet.
 
 - **The hardware display is made for Berlin first.** With Transitous it
   shows stops across Europe, but its time zone is fixed to German local time
-  (this only affects the night mode), and the line colours are Berlin's: a
-  line called U2 or S1 is drawn in Berlin's colour for that name wherever it
-  runs, every other line in the colour of its transport type.
+  (this only affects the night mode), and the line colours of the
+  `led_matrix` design are Berlin's: a line called U2 or S1 is drawn in
+  Berlin's colour for that name wherever it runs, every other line in the
+  colour of its transport type. The one-colour designs have no line colours.
 - **Everything depends on free third-party services** with no availability
   guarantee and with usage conditions (see [Data sources](#data-sources)).
   Running this beyond personal use means talking to those projects or hosting

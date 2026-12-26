@@ -1994,10 +1994,11 @@ static void showBoard(bool force) {
         memcpy(boardShown, picked, count);
         boardShownCount = count;
         departureCount = (int)count;
-        // A new round starts at the top; a row dropping out in between must
-        // not send a scrolling board back there. A board that fits on the
-        // panel does not scroll, so it must not be left rotated either.
-        if (force || (int)count <= display::rowsFor(displaySettings.style)) scrollOffset = 0;
+        // A scrolling board keeps its place, across a new round too: sent
+        // back to the top every 30 seconds it would never get to the end of
+        // a long list. A board that fits on the panel does not scroll, so it
+        // must not be left rotated either.
+        if ((int)count <= display::rowsFor(displaySettings.style)) scrollOffset = 0;
         else scrollOffset %= (int)count;
     }
     for (size_t i = 0; i < count; i++) {
@@ -2367,6 +2368,10 @@ void renderDisplay(bool steady) {
 // dark half of the blink.
 void showSteadyFrame() {
     if (appMode != MODE_RUNNING || displaySleeping) return;
+    // The board is not kept up to date while the display sleeps or loop() is
+    // busy. This picture stays for seconds, so it must not show last night's
+    // departures on the morning's first request.
+    refreshBoard();
     renderDisplay(true);
 }
 
