@@ -107,6 +107,49 @@ volatile bool brightnessDirty = false;
 display::Frame frame;
 display::Frame shownFrame;
 SemaphoreHandle_t frameLock = nullptr;
+
+// ===== Who may touch the shared state when =====
+// Two tasks run this firmware's code: loop() and the web server's network
+// task, which calls the request handlers. Both read and change the same
+// stations, settings and job hand-over, much of it Strings — and a String
+// that one task reallocates while the other reads it is a crash, not a
+// glitch. stateLock makes them take turns:
+//
+//  - loop() holds it for a whole pass, except while it waits: for the
+//    network (transitGet, the update download) or in idle(). Code on that
+//    side works from copies taken before the wait, so the state may change
+//    under it without harm.
+//  - every request handler holds it from start to finish (StateGuard).
+//    Handlers never wait for the network, so loop() is held up for
+//    milliseconds at most.
+//
+// Order when both locks are needed: stateLock first, then frameLock.
+// The firmware upload's chunk handler takes neither; it only touches the
+// upload's own variables and the flash.
+SemaphoreHandle_t stateLock = nullptr;
+
+struct StateGuard {
+    StateGuard() { xSemaphoreTakeRecursive(stateLock, portMAX_DELAY); }
+    ~StateGuard() { xSemaphoreGiveRecursive(stateLock); }
+    StateGuard(const StateGuard&) = delete;
+    StateGuard& operator=(const StateGuard&) = delete;
+};
+
+// Lets the other task in for as long as this object lives. Does nothing when
+// the caller does not hold the lock (setup(), or already inside a release).
+struct StateRelease {
+    bool released;
+    StateRelease() : released(xSemaphoreGiveRecursive(stateLock) == pdTRUE) {}
+    ~StateRelease() { if (released) xSemaphoreTakeRecursive(stateLock, portMAX_DELAY); }
+    StateRelease(const StateRelease&) = delete;
+    StateRelease& operator=(const StateRelease&) = delete;
+};
+
+// delay() for loop(): waits without keeping the request handlers out.
+void idle(uint32_t ms) {
+    StateRelease release;
+    delay(ms);
+}
 static_assert(display::kWidth == MATRIX_WIDTH && display::kHeight == MATRIX_HEIGHT,
               "the designs in lib/display are laid out for exactly this panel size");
 
@@ -299,7 +342,14 @@ void setup() {
 }
 
 // ===== Loop =====
+static void loopPass();
+
 void loop() {
+    StateGuard state;
+    loopPass();
+}
+
+static void loopPass() {
     // Feed watchdog
     esp_task_wdt_reset();
 
@@ -351,7 +401,7 @@ void loop() {
             WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
         }
         renderSetupScreen();
-        delay(100);
+        idle(100);
         return;
     }
 
@@ -406,7 +456,7 @@ void loop() {
     if (displaySleeping) {
         frame.clear();
         presentFrame();
-        delay(1000);
+        idle(1000);
         return;
     }
 
@@ -439,7 +489,7 @@ void loop() {
         lastScrollTime = now;
     }
 
-    delay(10);
+    idle(10);
 }
 
 // ===== Matrix Setup =====
@@ -469,6 +519,7 @@ void setupMatrix() {
     matrix->setBrightness8(80);  // Default, overridden after loadSettings()
     matrix->clearScreen();
     frameLock = xSemaphoreCreateMutex();
+    stateLock = xSemaphoreCreateRecursiveMutex();
 }
 
 // ===== WiFi =====
@@ -578,7 +629,7 @@ void syncNTP() {
     Serial.print("Syncing NTP");
     for (int attempts = 0; attempts < 10 && !timeIsValid(); attempts++) {
         Serial.print(".");
-        delay(500);
+        idle(500);
     }
     // No guessing: with a wrong clock every departure would be shown with a
     // wrong countdown. SNTP keeps trying in the background and loop() picks
@@ -701,6 +752,7 @@ float formCoordinate(AsyncWebServerRequest* request, const char* name) {
 void setupWebServer() {
     // Serve the configuration page
     server.on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         // Served straight from flash — no heap copy per request
         request->send(200, "text/html", PORTAL_HTML_START, portalHtmlLength());
@@ -708,17 +760,21 @@ void setupWebServer() {
 
     // Captive portal detection endpoints
     server.on("/generate_204", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         request->redirect(portalUrl());
     });
     server.on("/hotspot-detect.html", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         request->redirect(portalUrl());
     });
     server.on("/fwlink", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         request->redirect(portalUrl());
     });
 
     // API: Get current status
     server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         JsonDocument doc;
         doc["mode"] = (appMode == MODE_AP_SETUP) ? "setup" : "running";
@@ -766,6 +822,7 @@ void setupWebServer() {
 
     // API: Save WiFi credentials
     server.on("/api/wifi", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         String ssid;
         if (!boundedParam(request, "ssid", 32, ssid) || !request->hasParam("password", true)) {
@@ -805,6 +862,7 @@ void setupWebServer() {
     // Kicks off an asynchronous scan and reports "pending" until it finishes —
     // a synchronous scan would block the web server for several seconds.
     server.on("/api/wifi/scan", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         int n = WiFi.scanComplete();
         if (n == WIFI_SCAN_RUNNING) {
@@ -835,6 +893,7 @@ void setupWebServer() {
     // API: Search stations on the active source (proxied so the browser doesn't need CORS).
     // The actual HTTPS call happens in loop(); the client polls /api/job.
     server.on("/api/stations/search", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         if (!request->hasParam("q")) {
             request->send(400, "application/json", "{\"error\":\"Missing q param\"}");
@@ -858,6 +917,7 @@ void setupWebServer() {
 
     // API: Poll the result of the queued network job
     server.on("/api/job", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         if (jobFinished) {
             // The outcome of a station remap is applied here rather than in
@@ -887,6 +947,7 @@ void setupWebServer() {
     // it, and being registered first it answered the POSTs meant for
     // /api/stations/remove, /walktime and /remap with "Missing id or name".
     server.on(AsyncURIMatcher::exact("/api/stations"), HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         if (request->hasParam("id", true) && request->hasParam("name", true)) {
             if (stationCount >= MAX_STATIONS) {
@@ -938,6 +999,7 @@ void setupWebServer() {
 
     // API: Remove station
     server.on("/api/stations/remove", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         if (request->hasParam("id", true)) {
             String id = request->getParam("id", true)->value();
@@ -964,6 +1026,7 @@ void setupWebServer() {
 
     // API: Update station walk time
     server.on("/api/stations/walktime", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         if (request->hasParam("id", true) && request->hasParam("walk_time", true)) {
             String id = request->getParam("id", true)->value();
@@ -991,6 +1054,7 @@ void setupWebServer() {
     // gives it the new source's ID. A station without a counterpart is kept
     // as it is; nothing is ever dropped. Runs in loop(), polled via /api/job.
     server.on("/api/stations/remap", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         if (WiFi.status() != WL_CONNECTED) {
             request->send(503, "application/json", "{\"error\":\"WiFi not connected\"}");
@@ -1010,6 +1074,7 @@ void setupWebServer() {
 
     // Settings GET
     server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         JsonDocument doc;
         doc["dep_count"] = depCountSetting;
@@ -1056,6 +1121,7 @@ void setupWebServer() {
 
     // Settings POST
     server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         bool changed = false;
 
@@ -1216,6 +1282,7 @@ void setupWebServer() {
     // 128 x 32 pixels, row by row from the top left, two bytes per pixel
     // (RGB565, low byte first): 8192 bytes.
     server.on("/api/screen", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         // The response is sent in pieces after this handler has returned, so
         // it gets its own copy: one complete picture, never half of the next.
@@ -1251,6 +1318,7 @@ void setupWebServer() {
 
     // API: Factory reset
     server.on("/api/factory-reset", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         request->send(200, "application/json", "{\"ok\":true,\"msg\":\"Factory reset. Rebooting...\"}");
         pendingFactoryReset = true;
@@ -1260,6 +1328,7 @@ void setupWebServer() {
     // API: Check for firmware update (GitHub releases).
     // Queued like the station search — the client polls /api/job for the result.
     server.on("/api/firmware/check", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         if (WiFi.status() != WL_CONNECTED) {
             request->send(503, "application/json", "{\"error\":\"WiFi not connected\"}");
@@ -1281,6 +1350,7 @@ void setupWebServer() {
     // (config.h), never supplied by the caller. Runs in loop(); progress is
     // reported by /api/firmware/status.
     server.on("/api/firmware/update", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!guardWrite(request)) return;
         if (WiFi.status() != WL_CONNECTED) {
             request->send(503, "application/json", "{\"ok\":false,\"error\":\"no_wifi\"}");
@@ -1299,6 +1369,7 @@ void setupWebServer() {
 
     // API: Progress of the online update
     server.on("/api/firmware/status", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         static const char* const names[] = {"idle", "checking", "downloading", "verifying", "installed", "failed"};
         String body = "{\"state\":\"" + String(names[fwState]) + "\",\"progress\":" + String(fwProgress) +
@@ -1313,6 +1384,7 @@ void setupWebServer() {
     server.on("/api/firmware/upload", HTTP_POST,
         // Response handler (called after upload completes)
         [](AsyncWebServerRequest* request) {
+            StateGuard state;
             bool wasActive = uploadActive;
             uploadActive = false;
             // If the request was refused, the upload handler below already
@@ -1410,6 +1482,7 @@ void setupWebServer() {
 
     // API: Get firmware version
     server.on("/api/firmware/version", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
         if (!checkAuth(request)) return;
         request->send(200, "application/json", "{\"version\":\"" + String(FW_VERSION) + "\"}");
     });
@@ -1482,6 +1555,10 @@ void selectProvider(const String& host) {
 // the free heap. Returns the HTTP status, a negative HTTPClient error, or
 // TRANSIT_BAD_BODY.
 int transitGet(const std::string& url, uint16_t timeoutMs, const std::function<bool(Stream&)>& readBody) {
+    // Seconds of waiting: let the request handlers work meanwhile. `readBody`
+    // therefore runs without the lock and must only write what belongs to
+    // loop() alone (its own buffers, the result of the job it is running).
+    StateRelease release;
     WiFiClientSecure client;  // declared first: it has to outlive `http`
 #if TRANSIT_VERIFY_TLS
     // The server has to prove it is the service that was asked, against the
@@ -1594,7 +1671,7 @@ void runStationRemap() {
         proposal = RemapProposal();
         proposal.fromId = saved[i].id;
         if (rateLimited) continue;  // stays FAILED: reported, and nothing is changed
-        if (i > 0) delay(200);
+        if (i > 0) idle(200);
 
         const float lat = saved[i].lat;
         const float lon = saved[i].lon;
@@ -1769,6 +1846,7 @@ struct FirmwareManifest {
 // Fetch and check the manifest of the latest release. Returns nullptr on
 // success, otherwise a machine-readable reason.
 const char* fetchManifest(FirmwareManifest& manifest) {
+    StateRelease release;  // network only, touches no shared state
     static uint8_t body[FW_MAX_MANIFEST_SIZE];
     size_t bodyLength = 0;
     {
@@ -1852,6 +1930,7 @@ static void showUpdateProgress(int percent) {
 // Download and install the latest release. Blocks loop() for the duration of
 // the download and feeds the watchdog itself.
 static const char* installLatestFirmware() {
+    StateRelease release;  // a download of a minute; the portal polls its progress meanwhile
     FirmwareManifest manifest;
     const char* error = fetchManifest(manifest);
     if (error != nullptr) return error;
@@ -2161,7 +2240,7 @@ void fetchDepartures() {
         }
 
         // Small delay between multi-station fetches to avoid rate limiting
-        if (asked++ > 0) delay(200);
+        if (asked++ > 0) idle(200);
 
         // Ask from "now plus the walk" rather than from now: with everything
         // in the next few minutes out of reach, a request from now would
