@@ -182,7 +182,7 @@
             <p id="provider-note" class="hidden" style="font-size:0.75rem;color:#888;margin:-4px 0 4px;"></p>
             <p class="provider-credit hidden"></p>
             <label for="dep-count">Anzahl Abfahrten</label>
-            <select id="dep-count" onchange="saveSetting('dep_count', this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="dep-count" onchange="saveSetting('dep_count', this.value, this)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
                 <option value="3">3</option>
                 <option value="6">6</option>
                 <option value="9">9</option>
@@ -190,11 +190,11 @@
                 <option value="15">15</option>
             </select>
             <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
-                <input type="checkbox" id="scroll-enabled" onchange="saveSetting('scroll_enabled', this.checked ? '1' : '0')" style="width:18px;height:18px;accent-color:#ffcc00;">
+                <input type="checkbox" id="scroll-enabled" onchange="saveSetting('scroll_enabled', this.checked ? '1' : '0', this)" style="width:18px;height:18px;accent-color:#ffcc00;">
                 <span style="font-size:0.9rem;">Scrollen aktiviert</span>
             </label>
             <label for="scroll-speed">Scroll-Geschwindigkeit</label>
-            <select id="scroll-speed" onchange="saveSetting('scroll_speed', this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="scroll-speed" onchange="saveSetting('scroll_speed', this.value, this)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
                 <option value="1500">1.5s (Schnell)</option>
                 <option value="2000">2s</option>
                 <option value="3000">3s (Standard)</option>
@@ -204,7 +204,7 @@
             </select>
             <label for="brightness">Helligkeit</label>
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value)" style="flex:1;accent-color:#ffcc00;">
+                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)" style="flex:1;accent-color:#ffcc00;">
                 <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
             </div>
             <p style="font-size:0.75rem;color:#888;margin-top:4px;">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: 3, im Design „BVG-Bahnsteig“ 2.</p>
@@ -747,8 +747,11 @@
         } catch(e) {}
     }
 
-    async function saveSetting(key, val) {
+    // `el`: the control that was changed, for those that save themselves.
+    async function saveSetting(key, val, el) {
         const msgEl = document.getElementById('display-msg');
+        const asOf = uses;
+        let saved = false;
         try {
             const res = await fetch('/api/settings', {
                 method: 'POST',
@@ -756,17 +759,18 @@
                 body: key + '=' + encodeURIComponent(val)
             });
             const data = await res.json();
-            if (data.ok) {
+            saved = !!data.ok;
+            if (saved) {
                 msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
             } else {
                 msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
             }
             setTimeout(() => msgEl.innerHTML = '', 2000);
-            return !!data.ok;
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
-            return false;
         }
+        if (!saved && el) releaseControls([el], asOf);
+        return saved;
     }
 
     // ===== Data source =====
@@ -1085,8 +1089,29 @@
     // control back that the person has set meanwhile, least of all one that
     // is only saved with a button, like the password protection.
     const touched = new WeakSet();
+    const lastUse = new WeakMap();  // control -> `uses` when it was last used
+    let uses = 0;
     for (const type of ['input', 'change']) {
-        document.addEventListener(type, e => touched.add(e.target), true);
+        document.addEventListener(type, e => {
+            touched.add(e.target);
+            lastUse.set(e.target, ++uses);
+        }, true);
+    }
+
+    // A change the device did not take leaves its controls showing what the
+    // device does not use. Unless the person has used them again since the
+    // change was sent (`asOf`: `uses` at that moment), they are open again to
+    // what the device reports, and the device is asked.
+    function releaseControls(controls, asOf) {
+        let released = false;
+        for (const el of controls) {
+            if (lastUse.get(el) > asOf) continue;
+            touched.delete(el);
+            released = true;
+        }
+        if (!released) return;
+        settingsLoaded = false;
+        if (!settingsAsking) loadSettings();
     }
 
     let settingsTries = 0;
@@ -1135,6 +1160,7 @@
             fill('auth-enabled', el => el.checked = authCurrentlyEnabled);
             settingsLoaded = true;
             settingsAsking = false;
+            settingsTries = 0;
         } catch(e) {
             // Until the settings are here the page shows its own defaults,
             // not what the device uses: ask again a few times, and after
@@ -1152,7 +1178,7 @@
     // per-setting controls (no separate "Speichern" button needed).
     document.querySelectorAll('.filter-toggle[data-filter]').forEach(label => {
         label.querySelector('input').addEventListener('change', (e) => {
-            saveSetting('filter_' + label.dataset.filter, e.target.checked ? '1' : '0');
+            saveSetting('filter_' + label.dataset.filter, e.target.checked ? '1' : '0', e.target);
         });
     });
 
@@ -1209,6 +1235,8 @@
         const start = document.getElementById('sleep-start').value;
         const end = document.getElementById('sleep-end').value;
         const msgEl = document.getElementById('sleep-msg');
+        const asOf = uses;
+        let saved = false;
         try {
             const res = await fetch('/api/settings', {
                 method: 'POST',
@@ -1216,7 +1244,8 @@
                 body: 'sleep_enabled=' + enabled + '&sleep_start=' + start + '&sleep_end=' + end
             });
             const data = await res.json();
-            if (data.ok) {
+            saved = !!data.ok;
+            if (saved) {
                 msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
                 // Whether the display sleeps now is part of the status. The
                 // device takes a moment to switch, longer while it is busy.
@@ -1228,6 +1257,10 @@
             setTimeout(() => msgEl.innerHTML = '', 2000);
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
+        }
+        if (!saved) {
+            releaseControls(['sleep-enabled', 'sleep-start', 'sleep-end']
+                .map(id => document.getElementById(id)), asOf);
         }
     }
 
