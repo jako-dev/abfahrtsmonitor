@@ -73,6 +73,10 @@
             margin-bottom: 8px;
         }
         .station-item .name { font-size: 0.9rem; }
+        .station-flag { display: block; font-size: 0.72rem; color: #ffcc00; margin-top: 2px; }
+        .search-result .detail { color: #888; font-size: 0.8rem; }
+        .provider-credit { font-size: 0.75rem; color: #888; margin: 4px 0 12px; }
+        .provider-credit a { color: #89b4fa; }
         .search-results { margin: 8px 0; }
         .search-result {
             padding: 10px 14px; background: #0f3460; border-radius: 8px;
@@ -83,6 +87,7 @@
         .msg { padding: 10px; border-radius: 8px; margin: 10px 0; font-size: 0.85rem; }
         .msg-success { background: #1a4a2a; color: #44ff44; }
         .msg-error { background: #4a1a1a; color: #ff4444; }
+        .msg-note { background: #0f3460; color: #eee; }
         .hidden { display: none; }
         .loader {
             display: inline-block; width: 16px; height: 16px;
@@ -127,10 +132,15 @@
         <div class="card">
             <h2>Stationen</h2>
             <div class="station-list" id="station-list"></div>
+            <div id="station-remap" class="hidden" style="margin-bottom:14px;">
+                <button class="btn-secondary btn-small" onclick="remapStations()">Stationen übertragen</button>
+                <p style="font-size:0.75rem;color:#888;margin-top:6px;">Markierte Stationen wurden mit einer anderen Datenquelle gespeichert. Übertragen sucht sie in der aktuellen Quelle; nicht gefundene bleiben gespeichert.</p>
+            </div>
             <label for="station-search">Station suchen</label>
-            <input type="search" id="station-search" placeholder="z.B. Alexanderplatz..." oninput="searchStation(this.value)">
+            <input type="search" id="station-search" placeholder="z.B. Alexanderplatz oder Hauptbahnhof Köln" oninput="searchStation(this.value)">
             <div id="search-loading" class="hidden"><span class="loader"></span> Suche...</div>
             <div class="search-results" id="search-results"></div>
+            <p class="provider-credit hidden"></p>
             <div id="station-msg"></div>
         </div>
 
@@ -138,10 +148,13 @@
         <div class="card">
             <h2>Anzeige</h2>
             <label for="api-provider">Datenquelle</label>
-            <select id="api-provider" onchange="saveSetting('api_host', this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <!-- The options are replaced by the list the firmware reports (/api/settings). -->
+            <select id="api-provider" onchange="changeProvider(this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
                 <option value="v6.bvg.transport.rest">BVG (Berlin)</option>
                 <option value="v6.vbb.transport.rest">VBB (Berlin + Brandenburg)</option>
             </select>
+            <p id="provider-note" class="hidden" style="font-size:0.75rem;color:#888;margin:-4px 0 4px;"></p>
+            <p class="provider-credit hidden"></p>
             <label for="dep-count">Anzahl Abfahrten</label>
             <select id="dep-count" onchange="saveSetting('dep_count', this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
                 <option value="3">3</option>
@@ -252,7 +265,7 @@
             <h2>Info</h2>
             <p style="font-size:0.8rem; color:#888; margin-bottom:8px;">
                 Dieses Interface ist erreichbar unter <strong id="info-hostname">abfahrtsmonitor.local</strong> oder der IP-Adresse.
-                Die LED-Anzeige aktualisiert sich automatisch alle 30 Sekunden.
+                Die LED-Anzeige aktualisiert sich automatisch.
             </p>
             <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:#888;margin-bottom:4px;">
                 <span>Betriebszeit:</span><span id="info-uptime">—</span>
@@ -385,18 +398,32 @@
     }
 
     // Poll a queued device job (station search / firmware check) to completion
+    let pollsRunning = 0;  // how many of these loops are waiting for a job right now
     async function pollJob(attempts = 25) {
-        for (let i = 0; i < attempts; i++) {
-            await sleep(400);
-            const r = await fetch('/api/job');
-            if (r.status === 404) throw new Error('Job nicht gefunden');
-            const j = await r.json();
-            if (j.status === 'done') {
-                if (j.code !== 200) throw new Error('Gerät meldet Fehler ' + j.code);
-                return j.data;
+        pollsRunning++;
+        try {
+            for (let i = 0; i < attempts; i++) {
+                await sleep(400);
+                const r = await fetch('/api/job');
+                if (r.status === 404) throw new Error('Job nicht gefunden');
+                const j = await r.json();
+                if (j.status === 'done') {
+                    if (j.code !== 200) throw new Error('Gerät meldet Fehler ' + j.code);
+                    return j.data;
+                }
             }
+            throw new Error('Zeitüberschreitung');
+        } finally {
+            pollsRunning--;
         }
-        throw new Error('Zeitüberschreitung');
+    }
+
+    // The device takes no new job before the finished one's result has been
+    // fetched. A result nobody is waiting for any more (the page was
+    // reloaded, or gave up waiting) is fetched here and dropped. Not while a
+    // loop of this page is still polling: that one would lose its result.
+    async function collectLeftoverJob() {
+        if (pollsRunning === 0) await fetch('/api/job').catch(() => {});
     }
 
     function selectWifi(ssid) {
@@ -434,27 +461,40 @@
 
     function renderStations() {
         const list = document.getElementById('station-list');
-        if (!statusData.stations || statusData.stations.length === 0) {
+        const stations = statusData.stations || [];
+        // Offered while any saved station cannot be loaded from the active source.
+        document.getElementById('station-remap').classList.toggle('hidden',
+            !stations.some(s => s.native === false || s.stale));
+        if (stations.length === 0) {
             list.innerHTML = '<p style="color:#888;font-size:0.85rem;">Keine Stationen gespeichert.</p>';
             return;
         }
-        list.innerHTML = statusData.stations.map(s =>
+        list.innerHTML = stations.map((s, i) =>
             '<div class="station-item">' +
-            '<span class="name">' + escHtml(s.name) + '</span>' +
+            '<span class="name">' + escHtml(s.name) + stationFlag(s) + '</span>' +
             '<div style="display:flex;align-items:center;gap:6px;">' +
-            '<input type="number" min="0" max="30" value="' + (s.walk_time || 0) + '" ' +
-            'data-id="' + escHtml(s.id) + '" class="walk-input" ' +
+            '<input type="number" min="0" max="30" value="' + (parseInt(s.walk_time, 10) || 0) + '" ' +
+            'data-idx="' + i + '" class="walk-input" ' +
             'style="width:50px;padding:4px 6px;border:1px solid #2a2a4a;border-radius:6px;background:#0f3460;color:#eee;text-align:center;font-size:0.85rem;" title="Fussweg (Minuten)">' +
             '<span style="font-size:0.7rem;color:#888;">min</span>' +
-            '<button class="btn-danger btn-small remove-btn" data-id="' + escHtml(s.id) + '">Entfernen</button>' +
+            '<button class="btn-danger btn-small remove-btn" data-idx="' + i + '">Entfernen</button>' +
             '</div></div>'
         ).join('');
+        // Bound by index rather than by an ID written into an attribute: an
+        // ID is text from a transit feed and has no business in the markup.
         list.querySelectorAll('.walk-input').forEach(el => {
-            el.onchange = () => updateWalkTime(el.dataset.id, el.value);
+            el.onchange = () => updateWalkTime(stations[el.dataset.idx].id, el.value);
         });
         list.querySelectorAll('.remove-btn').forEach(el => {
-            el.onclick = () => removeStation(el.dataset.id);
+            el.onclick = () => removeStation(stations[el.dataset.idx].id);
         });
+    }
+
+    // Why a saved station is not (or only just) on the panel.
+    function stationFlag(s) {
+        if (s.native === false) return '<span class="station-flag">Andere Datenquelle – wird nicht angezeigt</span>';
+        if (s.stale) return '<span class="station-flag">Kennung veraltet – bitte übertragen</span>';
+        return '';
     }
 
     let searchTimeout;
@@ -463,60 +503,153 @@
         return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
             ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
     }
-    async function searchStation(query) {
+    // Every new search and every change of source gets a new number. A
+    // search that comes back under an old one is for a query or a source
+    // that is no longer on screen, and is dropped.
+    let searchGen = 0;
+    function resetSearch() {
         clearTimeout(searchTimeout);
-        if (query.length < 2) {
-            document.getElementById('search-results').innerHTML = '';
-            return;
-        }
+        searchGen++;
+        document.getElementById('search-loading').classList.add('hidden');
+        document.getElementById('search-results').innerHTML = '';
+    }
+    async function searchStation(query) {
+        resetSearch();
+        if (query.length < 2) return;
+        const gen = searchGen;
         searchTimeout = setTimeout(async () => {
             const box = document.getElementById('search-results');
             document.getElementById('search-loading').classList.remove('hidden');
             try {
-                const start = await fetch('/api/stations/search?q=' + encodeURIComponent(query));
+                // The device runs one job at a time. While the search for an
+                // earlier keystroke is still running it answers 429: wait for
+                // that one to be collected, then ask.
+                let start = null;
+                for (let i = 0; i < 8; i++) {
+                    start = await fetch('/api/stations/search?q=' + encodeURIComponent(query));
+                    if (start.status !== 429) break;
+                    await collectLeftoverJob();
+                    await sleep(1000);
+                    if (gen !== searchGen) return;
+                }
                 if (start.status === 429) throw new Error('Gerät ist beschäftigt');
                 if (!start.ok) throw new Error('Suche fehlgeschlagen');
-                const data = await pollJob();
+                // Collected even when nobody wants it any more: the device
+                // takes no new job before this one's result is fetched. Half
+                // a minute of patience: the search waits its turn behind a
+                // round of departure requests, one per station.
+                const data = await pollJob(75);
+                if (gen !== searchGen) return;
                 document.getElementById('search-loading').classList.add('hidden');
                 const results = Array.isArray(data) ? data.filter(x => x.type === 'stop') : [];
                 if (!results.length) {
                     box.innerHTML = '<div class="search-result">Keine Ergebnisse</div>';
                     return;
                 }
+                // `detail` is the town, where the name alone does not say it:
+                // across a whole country there is more than one "Hauptbahnhof".
                 box.innerHTML = results.map((s, i) =>
-                    '<div class="search-result" data-idx="' + i + '">' + escHtml(s.name) + '</div>'
+                    '<div class="search-result" data-idx="' + i + '">' + escHtml(s.name) +
+                    (s.detail ? ' <span class="detail">' + escHtml(s.detail) + '</span>' : '') + '</div>'
                 ).join('');
                 box.querySelectorAll('.search-result[data-idx]').forEach(el => {
                     const hit = results[el.dataset.idx];
-                    el.onclick = () => addStation(hit.id, hit.name);
+                    el.onclick = () => addStation(hit);
                 });
             } catch(e) {
+                if (gen !== searchGen) return;
                 document.getElementById('search-loading').classList.add('hidden');
                 box.innerHTML = '<div class="search-result">' + escHtml(e.message || 'Fehler') + '</div>';
             }
         }, 400);
     }
 
-    async function addStation(id, name) {
+    async function addStation(hit) {
         const msgEl = document.getElementById('station-msg');
         try {
+            // The position travels with the station: an ID only means something
+            // to the source it came from, the position finds the stop on any.
+            let body = 'id=' + encodeURIComponent(hit.id) + '&name=' + encodeURIComponent(hit.name);
+            if (typeof hit.lat === 'number' && typeof hit.lon === 'number') {
+                body += '&lat=' + encodeURIComponent(hit.lat) + '&lon=' + encodeURIComponent(hit.lon);
+            }
             const r = await fetch('/api/stations', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name)
+                body: body
             });
             const data = await r.json();
             if (data.ok) {
-                msgEl.innerHTML = '<div class="msg msg-success">' + escHtml(name) + ' hinzugefügt.</div>';
+                msgEl.innerHTML = '<div class="msg msg-success">' + escHtml(hit.name) + ' hinzugefügt.</div>';
                 document.getElementById('search-results').innerHTML = '';
                 document.getElementById('station-search').value = '';
                 loadStatus();
             } else {
-                const reasons = {'Max stations reached': 'Es sind bereits 5 Stationen gespeichert.', 'Already added': 'Diese Station ist schon gespeichert.'};
+                const reasons = {
+                    'Max stations reached': 'Es sind bereits 5 Stationen gespeichert.',
+                    'Already added': 'Diese Station ist schon gespeichert.',
+                    'Wrong source': 'Diese Station gehört zu einer anderen Datenquelle. Bitte noch einmal suchen.'
+                };
                 msgEl.innerHTML = '<div class="msg msg-error">' + escHtml(reasons[data.msg] || 'Die Station konnte nicht gespeichert werden.') + '</div>';
             }
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Verbindung zum Gerät verloren.</div>';
+        }
+    }
+
+    // Station IDs belong to the source they were found on. After a change of
+    // source the device looks the saved stations up again on the new one and
+    // reports what it found; stations without a counterpart stay saved.
+    let remapRunning = false;
+    let remapFor = '';  // the source the running transfer was started for
+    async function remapStations() {
+        if (remapRunning) return;
+        remapRunning = true;
+        remapFor = savedProvider;
+        const msgEl = document.getElementById('station-msg');
+        msgEl.innerHTML = '<div class="msg" style="background:#0f3460;"><span class="loader"></span> Stationen werden übertragen...</div>';
+        try {
+            // The device runs one job at a time. Collect a result nobody
+            // fetched (a search from a page that was closed), then queue.
+            await collectLeftoverJob();
+            let start = null;
+            for (let i = 0; i < 6; i++) {
+                start = await fetch('/api/stations/remap', { method: 'POST' });
+                if (start.status !== 429) break;
+                await sleep(1500);
+            }
+            if (start.status === 429) throw new Error('Gerät ist beschäftigt, bitte gleich noch einmal versuchen');
+            if (!start.ok) throw new Error('Übertragen fehlgeschlagen');
+            // One lookup per station, each its own TLS connection.
+            let data = await pollJob(150) || {};
+            // The source was changed once more meanwhile: this result is for
+            // the previous one, and the next run reports for the current.
+            if (savedProvider !== remapFor) data = {};
+            const names = list => list.map(x => typeof x === 'string' ? x : x.to).join(', ');
+            const lines = [];
+            if (data.matched && data.matched.length) lines.push('Übertragen: ' + names(data.matched) + '.');
+            if (data.unmatched && data.unmatched.length) {
+                lines.push('In dieser Datenquelle nicht gefunden: ' + names(data.unmatched) +
+                    '. Sie bleiben gespeichert und erscheinen wieder, sobald die vorherige Quelle gewählt ist.');
+            }
+            if (data.failed && data.failed.length) {
+                lines.push('Nicht abgefragt: ' + names(data.failed) + '. Bitte später noch einmal übertragen.');
+            }
+            // A station the other source does not have is a fact to know, not
+            // a failure; only a lookup that did not get through is one.
+            const failed = data.failed && data.failed.length;
+            const unmatched = data.unmatched && data.unmatched.length;
+            const tone = failed ? 'msg-error' : (unmatched ? 'msg-note' : 'msg-success');
+            msgEl.innerHTML = lines.length
+                ? '<div class="msg ' + tone + '">' + lines.map(escHtml).join('<br>') + '</div>'
+                : '';
+        } catch(e) {
+            msgEl.innerHTML = '<div class="msg msg-error">' + escHtml(e.message || 'Fehler') + '</div>';
+        }
+        remapRunning = false;
+        await loadStatus();
+        if (savedProvider !== remapFor && (statusData.stations || []).some(s => s.native === false)) {
+            await remapStations();
         }
     }
 
@@ -556,9 +689,58 @@
                 msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
             }
             setTimeout(() => msgEl.innerHTML = '', 2000);
+            return !!data.ok;
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
+            return false;
         }
+    }
+
+    // ===== Data source =====
+    // The sources this firmware can ask, as /api/settings reports them:
+    // [{host, label, attribution?, attribution_url?, note?}]
+    let providers = [];
+    let savedProvider = '';
+
+    // What the chosen source asks to have said next to its data: who to
+    // credit (a link, shown wherever its data appears) and what to know
+    // before relying on it.
+    function renderProviderInfo() {
+        const host = document.getElementById('api-provider').value;
+        const p = providers.find(x => x.host === host) || {};
+        const note = document.getElementById('provider-note');
+        note.textContent = p.note || '';
+        note.classList.toggle('hidden', !p.note);
+        const credited = !!(p.attribution && p.attribution_url);
+        document.querySelectorAll('.provider-credit').forEach(el => {
+            el.textContent = '';
+            if (credited) {
+                const a = document.createElement('a');
+                a.href = p.attribution_url;
+                a.target = '_blank';
+                a.rel = 'noopener';
+                a.textContent = p.attribution;
+                el.appendChild(a);
+            }
+            el.classList.toggle('hidden', !credited);
+        });
+    }
+
+    async function changeProvider(host) {
+        const select = document.getElementById('api-provider');
+        if (!await saveSetting('api_host', host)) {
+            select.value = savedProvider;  // the device kept the old one
+            renderProviderInfo();
+            return;
+        }
+        savedProvider = host;
+        renderProviderInfo();
+        // Results from the previous source would add a station this one
+        // cannot load, also those of a search that is still on its way.
+        resetSearch();
+        document.getElementById('station-search').value = '';
+        await loadStatus();
+        if ((statusData.stations || []).some(s => s.native === false)) await remapStations();
     }
 
     async function loadSettings() {
@@ -578,10 +760,23 @@
                 document.getElementById('brightness').value = data.brightness;
                 document.getElementById('brightness-val').textContent = data.brightness;
             }
-            // API provider
-            if (data.api_host) {
-                document.getElementById('api-provider').value = data.api_host;
+            // API provider: list what the firmware offers, then select the saved one
+            const providerSelect = document.getElementById('api-provider');
+            if (Array.isArray(data.providers) && data.providers.length) {
+                providers = data.providers;
+                providerSelect.textContent = '';
+                providers.forEach(p => {
+                    const option = document.createElement('option');
+                    option.value = p.host;
+                    option.textContent = p.label;
+                    providerSelect.appendChild(option);
+                });
             }
+            if (data.api_host) {
+                providerSelect.value = data.api_host;
+            }
+            savedProvider = providerSelect.value;
+            renderProviderInfo();
             // Sleep settings
             document.getElementById('sleep-enabled').checked = !!data.sleep_enabled;
             if (data.sleep_start !== undefined) {
