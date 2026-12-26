@@ -3,22 +3,22 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "display_internal.h"
+
 namespace display {
 
 namespace {
+
+using detail::blinkOn;
+using detail::isArriving;
+using detail::luminance;
+using detail::withoutStationMark;
 
 const Color kWhite = rgb(255, 255, 255);
 const Color kYellow = rgb(255, 204, 0);
 const Color kRed = rgb(255, 0, 0);
 const Color kGreen = rgb(0, 255, 0);
 const Color kGrey = rgb(100, 100, 100);
-
-// Blinking: half a second on, half a second off.
-inline bool blinkOn(const FrameState& state) {
-    return state.steady || (state.nowMs / 500) % 2 == 0;
-}
-
-inline bool isArriving(const DepartureView& d) { return !d.cancelled && d.minutes == 0; }
 
 bool equalsIgnoreCase(const char* a, const char* b) {
     while (*a && *b) {
@@ -30,13 +30,6 @@ bool equalsIgnoreCase(const char* a, const char* b) {
         b++;
     }
     return *a == *b;
-}
-
-// Perceived brightness, 0..255: decides between black and white text on a
-// line badge.
-int luminance(uint32_t c) {
-    const int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
-    return (r * 299 + g * 587 + b * 114) / 1000;
 }
 
 // ===== led_matrix: colourful, three rows =====
@@ -92,22 +85,7 @@ void drawMatrixRow(Frame& frame, const DepartureView& d, int y) {
 
 const char kNow[] = "sofort";
 const char kUnknown[] = "--";
-// The widest a line name gets in the normal-sized font before it is cut:
-// nine glyphs of five columns and the gaps between them. The data sources
-// hand over labels of up to nine characters and take care not to cut a
-// train's number ("ICE 10056"), so that much is drawn whole.
-const int kMonoMaxLineWidth = 9 * 5 + 8;
-
-// "S+U Rathaus Spandau" without its "S+U ": the mark for the kind of station
-// in front of a destination is the first thing to go when room is short.
-const char* withoutStationMark(const char* text) {
-    static const char* const kMarks[] = {"S+U ", "U+S ", "S ", "U "};
-    for (const char* mark : kMarks) {
-        const size_t len = strlen(mark);
-        if (strncmp(text, mark, len) == 0 && text[len] != '\0') return text + len;
-    }
-    return text;
-}
+const int kMonoMaxLineWidth = detail::kMaxLineWidth;
 
 // "12'" in the normal size, right-aligned so that it ends left of `right`.
 // Returns the x where it starts.
@@ -229,6 +207,27 @@ void drawStaleMark(Frame& frame, Color color, const FrameState& state) {
     if (blinkOn(state)) frame.fillRect(kWidth - 2, kHeight - 2, 2, 2, color);
 }
 
+// The three designs made of equal rows that are drawn one by one.
+void drawRows(const detail::Scene& scene) {
+    const Color led = rgb24(ledColor24(scene.settings));
+    for (int i = 0; i < scene.count; i++) {
+        const DepartureView& d = scene.rows[i];
+        // The whole row of a vehicle that is leaving blinks.
+        if (scene.settings.blinkArriving && isArriving(d) && !blinkOn(scene.state)) continue;
+        switch (scene.settings.style) {
+            case Style::BvgPlatform:
+                drawPlatformRow(scene.frame, d, i, led);
+                break;
+            case Style::BvgCompact:
+                drawCompactRow(scene.frame, d, i * kCompactRowHeight + 2, led);
+                break;
+            default:
+                drawMatrixRow(scene.frame, d, i * kMatrixRowHeight + 1);
+                break;
+        }
+    }
+}
+
 }  // namespace
 
 void renderDepartures(Frame& frame, const Settings& settings, const DepartureView* rows, int count,
@@ -237,30 +236,36 @@ void renderDepartures(Frame& frame, const Settings& settings, const DepartureVie
     if (!rows) count = 0;
     const int visible = rowsFor(settings.style);
     if (count > visible) count = visible;
-    const Color led = rgb24(ledColor24(settings));
+    if (count < 0) count = 0;
 
+    // The designs work on a copy in which no string is null.
+    DepartureView shown[kMaxRows];
     for (int i = 0; i < count; i++) {
-        DepartureView d = rows[i];
-        if (!d.line) d.line = "";
-        if (!d.direction) d.direction = "";
-        // The whole row of a vehicle that is leaving blinks.
-        if (settings.blinkArriving && isArriving(d) && !blinkOn(state)) continue;
-        switch (settings.style) {
-            case Style::BvgPlatform:
-                drawPlatformRow(frame, d, i, led);
-                break;
-            case Style::BvgCompact:
-                drawCompactRow(frame, d, i * kCompactRowHeight + 2, led);
-                break;
-            case Style::LedMatrix:
-            default:
-                drawMatrixRow(frame, d, i * kMatrixRowHeight + 1);
-                break;
-        }
+        shown[i] = rows[i];
+        if (!shown[i].line) shown[i].line = "";
+        if (!shown[i].direction) shown[i].direction = "";
+    }
+    const detail::Scene scene = {frame, settings, shown, count, state};
+
+    switch (settings.style) {
+        case Style::Vrr:         detail::drawVrr(scene); break;
+        case Style::Bogestra:    detail::drawBogestra(scene); break;
+        case Style::Schwebebahn: detail::drawSchwebebahn(scene); break;
+        case Style::Kvb:         detail::drawKvb(scene); break;
+        case Style::Mvg:         detail::drawMvg(scene); break;
+        case Style::Hochbahn:    detail::drawHochbahn(scene); break;
+        case Style::Vgf:         detail::drawVgf(scene); break;
+        case Style::Db:          detail::drawDb(scene); break;
+        case Style::SbahnBerlin: detail::drawSbahnBerlin(scene); break;
+        case Style::London:      detail::drawLondon(scene); break;
+        default:                 drawRows(scene); break;
     }
 
     if (state.stale) {
-        drawStaleMark(frame, isMonochrome(settings.style) ? led : kRed, state);
+        // Red on the colourful design, otherwise in the colour of the text.
+        const Color mark =
+            settings.style == Style::LedMatrix ? kRed : rgb24(textColor24(settings));
+        drawStaleMark(frame, mark, state);
     }
 }
 
@@ -282,9 +287,7 @@ void drawMessage(Frame& frame, const char* const* lines, int count, Color color)
     }
 }
 
-Color messageColor(const Settings& settings) {
-    return isMonochrome(settings.style) ? rgb24(ledColor24(settings)) : kYellow;
-}
+Color messageColor(const Settings& settings) { return rgb24(textColor24(settings)); }
 
 uint32_t lineColor24(const char* product, const char* line) {
     struct Entry { const char* name; uint32_t color; };
@@ -293,9 +296,9 @@ uint32_t lineColor24(const char* product, const char* line) {
         {"u5", 0x7E5330}, {"u6", 0x8C6DAB}, {"u7", 0x528DBA}, {"u8", 0x224F86},
         {"u9", 0xF3791D},
         {"s1", 0xDE4DA4}, {"s2", 0x005F27}, {"s25", 0x005F27}, {"s26", 0x005F27},
-        {"s3", 0x0060AA}, {"s41", 0xA23B1E}, {"s42", 0xC26A37}, {"s5", 0xFF5900},
-        {"s7", 0x7760B0}, {"s75", 0x7760B0}, {"s8", 0x55A822}, {"s85", 0x55A822},
-        {"s9", 0x8B1C62},
+        {"s3", 0x0060AA}, {"s41", 0xA23B1E}, {"s42", 0xC26A37}, {"s45", 0xB4802F},
+        {"s46", 0xB4802F}, {"s47", 0xB4802F}, {"s5", 0xFF5900}, {"s7", 0x7760B0},
+        {"s75", 0x7760B0}, {"s8", 0x55A822}, {"s85", 0x55A822}, {"s9", 0x8B1C62},
     };
     static const Entry kProducts[] = {
         {"suburban", 0x008D4F}, {"subway", 0x0060AA}, {"tram", 0xBE1414}, {"bus", 0x9B2790},
@@ -312,6 +315,21 @@ uint32_t lineColor24(const char* product, const char* line) {
         }
     }
     return 0xFFCC00;
+}
+
+uint32_t lineColorMvg24(const char* product, const char* line) {
+    struct Entry { const char* name; uint32_t color; };
+    // U7 and U8 have two colours each on the network map; the first is used.
+    static const Entry kLines[] = {
+        {"u1", 0x52822F}, {"u2", 0xC20831}, {"u3", 0xEC6725}, {"u4", 0x00A984},
+        {"u5", 0xBC7A00}, {"u6", 0x0065AE}, {"u7", 0x52822F}, {"u8", 0xC20831},
+    };
+    if (line) {
+        for (const Entry& e : kLines) {
+            if (equalsIgnoreCase(line, e.name)) return e.color;
+        }
+    }
+    return lineColor24(product, nullptr);
 }
 
 }  // namespace display
