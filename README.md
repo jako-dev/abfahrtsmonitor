@@ -440,7 +440,7 @@ printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
 
 The design is chosen on the configuration page (card *Design*) and applies at
 once, without a restart. The page shows a **live preview**: the picture the
-panel is showing right now, refreshed every second.
+panel is showing right now, refreshed every 1.5 seconds.
 
 | Design | Looks like | |
 |--------|------------|---|
@@ -461,18 +461,25 @@ The two one-colour designs take their LED colour from a theme:
 
 In the one-colour designs a vehicle that is leaving shows `sofort`, a
 cancelled trip `fällt aus`. Optionally the row of a vehicle that is leaving
-**blinks**. Names and options match the
+**blinks**.
+
+The designs `led_matrix` and `bvg_platform`, the themes `bvg`, `bvg_white` and
+`amber` and the blinking are named as in the
 [Home Assistant BVG display card](https://github.com/jako-dev/homeassistant-bvg-display),
-so both can be set up to look alike.
+so both can be set up to look alike. `bvg_compact` and the themes `red`,
+`green` and `custom` exist on the device only. The card's `led_color` replaces
+the colour of whatever theme is set; on the device the colour picker belongs
+to the theme `custom`.
 
 Destinations that do not fit are shortened and end in a dot. The one-colour
-designs first drop a leading `S`, `U` or `S+U` from the destination when that
-makes it fit.
+designs first drop a leading `S`, `U`, `S+U` or `U+S` from a destination that
+does not fit; if that is not enough, `bvg_platform` puts it on two lines.
 
 The pictures above are drawn by the firmware's own code, compiled for the
 computer: `python3 esp32/tools/preview/render.py` refreshes them, and with an
 output directory as argument it renders more scenes (long names,
-cancellations, status texts) to look at a layout change without flashing.
+cancellations, status texts) to look at a layout change without flashing. It
+needs a C++ compiler (`g++` or `clang++`) and the Python package Pillow.
 
 ### Components
 
@@ -705,7 +712,7 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
 | Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
 | Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; the two one-colour designs show lower case and umlauts. Destinations that do not fit are shortened and end in a dot |
-| Preview on the configuration page stays black | Night mode is active (the page says so), or the device is short of memory for a moment; the preview catches up on its own |
+| Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
 | Update check finds a release but cannot install it | The release has no `abfahrtsmonitor.bin` asset |
 
 ## Security
@@ -722,8 +729,8 @@ into a public `config.json`.
   password** (HTTP Basic Auth, user name `admin`) that is chosen during
   first-time setup. It can be changed or switched off in the *Sicherheit*
   card. A device that was set up with firmware older than this behaviour has
-  no password until one is set there. After five wrong passwords in a row the
-  device refuses logins for 30 seconds. There is no recovery for a lost
+  no password until one is set there. After five wrong passwords in quick
+  succession the device refuses logins for 30 seconds. There is no recovery for a lost
   password short of a factory reset (hold BOOT for five seconds).
 - The device only answers requests addressed to **its own IP address or
   `abfahrtsmonitor.local`**, and refuses changes that another website tries to

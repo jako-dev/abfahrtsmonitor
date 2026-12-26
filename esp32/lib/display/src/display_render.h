@@ -8,7 +8,8 @@
 namespace display {
 
 // One departure as the designs need it. The strings are borrowed for the
-// duration of the call, nothing is kept.
+// duration of the call, nothing is kept. A null string is drawn as an empty
+// one.
 struct DepartureView {
     const char* line;       // "U7", "M41", "RE1"
     const char* direction;  // destination, UTF-8
@@ -19,8 +20,12 @@ struct DepartureView {
 };
 
 struct FrameState {
-    uint32_t nowMs;  // millis(); drives everything that blinks
-    bool stale;      // the data is old: show the warning mark
+    uint32_t nowMs = 0;   // millis(); drives everything that blinks
+    bool stale = false;   // the data is old: show the warning mark
+    // Draw everything that blinks in its lit state. For a picture that stays
+    // on the panel for a while without being redrawn, such as during a
+    // network request: nothing may be caught in its dark half-second then.
+    bool steady = false;
 };
 
 // Clears the frame and draws the first rowsFor(settings.style) entries of

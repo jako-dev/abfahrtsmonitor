@@ -14,7 +14,9 @@ const Color kGreen = rgb(0, 255, 0);
 const Color kGrey = rgb(100, 100, 100);
 
 // Blinking: half a second on, half a second off.
-inline bool blinkOn(uint32_t nowMs) { return (nowMs / 500) % 2 == 0; }
+inline bool blinkOn(const FrameState& state) {
+    return state.steady || (state.nowMs / 500) % 2 == 0;
+}
 
 inline bool isArriving(const DepartureView& d) { return !d.cancelled && d.minutes == 0; }
 
@@ -41,14 +43,21 @@ int luminance(uint32_t c) {
 
 const int kMatrixRowHeight = 10;
 const int kMatrixBadgeHeight = 9;
+// Line names are short ("U7", "ICE 1578"). One that is not, from whatever
+// data source, is cut after ten characters so that it cannot push the
+// destination and the time off the row.
+const int kMatrixMaxLineWidth = 49;
 
 void drawMatrixRow(Frame& frame, const DepartureView& d, int y) {
     // Line badge in the line's colour, with whichever of black and white
     // reads better on it (white on the yellow of the U4 was invisible).
     const uint32_t lineColor = lineColor24(d.product, d.line);
-    const int badgeWidth = textWidth(d.line, kNarrow) + 3;
+    int lineWidth = textWidth(d.line, kNarrow);
+    if (lineWidth > kMatrixMaxLineWidth) lineWidth = kMatrixMaxLineWidth;
+    const int badgeWidth = lineWidth + 3;
     frame.fillRect(0, y, badgeWidth, kMatrixBadgeHeight, rgb24(lineColor));
-    drawText(frame, d.line, 1, y + 1, luminance(lineColor) > 128 ? kBlack : kWhite, kNarrow);
+    drawTextFitted(frame, d.line, kMatrixMaxLineWidth, 1, y + 1,
+                   luminance(lineColor) > 128 ? kBlack : kWhite, kNarrow);
 
     // Time, right-aligned
     char time[12];
@@ -83,6 +92,8 @@ void drawMatrixRow(Frame& frame, const DepartureView& d, int y) {
 
 const char kNow[] = "sofort";
 const char kUnknown[] = "--";
+// The widest a line name gets in the normal-sized font before it is cut.
+const int kMonoMaxLineWidth = 50;
 
 // "S+U Rathaus Spandau" without its "S+U ": the mark for the kind of station
 // in front of a destination is the first thing to go when room is short.
@@ -132,9 +143,14 @@ int drawPlatformTime(Frame& frame, const DepartureView& d, int row, Color color)
         const char* bottom = "aus";
         const int topWidth = textWidth(top, kWide), bottomWidth = textWidth(bottom, kWide);
         const int y = kPlatformTwoLineY[row];
-        drawText(frame, top, right - topWidth, y, color, kWide);
-        drawText(frame, bottom, right - bottomWidth, y + kGlyphHeight + 1, color, kWide);
-        return right - (topWidth > bottomWidth ? topWidth : bottomWidth);
+        const int left = right - topWidth;
+        drawText(frame, top, left, y, color, kWide);
+        // The shorter word is centred under the longer one. Right-aligned it
+        // would end in the bottom right corner, which belongs to the mark
+        // for old data.
+        drawText(frame, bottom, left + (topWidth - bottomWidth) / 2, y + kGlyphHeight + 1, color,
+                 kWide);
+        return left;
     }
     // Words and three-digit minutes in the normal size, everything else big.
     if (d.minutes == 0 || d.minutes >= 100) return drawSmallTime(frame, d, right, smallY, color);
@@ -164,7 +180,7 @@ void drawPlatformRow(Frame& frame, const DepartureView& d, int row, Color color)
     if (textWidth(d.line, kBig) <= kPlatformDestX - 3) {
         drawText(frame, d.line, 0, bigY, color, kBig);
     } else {
-        const int w = drawText(frame, d.line, 0, smallY, color, kWide);
+        const int w = drawTextFitted(frame, d.line, kMonoMaxLineWidth, 0, smallY, color, kWide);
         if (w + 3 > destX) destX = w + 3;
     }
 
@@ -194,7 +210,7 @@ const int kCompactRowHeight = 10;
 const int kCompactDestX = 20;
 
 void drawCompactRow(Frame& frame, const DepartureView& d, int y, Color color) {
-    const int lineWidth = drawText(frame, d.line, 0, y, color, kWide);
+    const int lineWidth = drawTextFitted(frame, d.line, kMonoMaxLineWidth, 0, y, color, kWide);
     const int destX = lineWidth + 3 > kCompactDestX ? lineWidth + 3 : kCompactDestX;
     const int timeX = drawSmallTime(frame, d, kWidth, y, color);
 
@@ -206,8 +222,8 @@ void drawCompactRow(Frame& frame, const DepartureView& d, int y, Color color) {
 
 // The "data is old" mark: a blinking dot in the bottom right corner, the one
 // place no design draws anything else.
-void drawStaleMark(Frame& frame, Color color, uint32_t nowMs) {
-    if (blinkOn(nowMs)) frame.fillRect(kWidth - 2, kHeight - 2, 2, 2, color);
+void drawStaleMark(Frame& frame, Color color, const FrameState& state) {
+    if (blinkOn(state)) frame.fillRect(kWidth - 2, kHeight - 2, 2, 2, color);
 }
 
 }  // namespace
@@ -221,9 +237,11 @@ void renderDepartures(Frame& frame, const Settings& settings, const DepartureVie
     const Color led = rgb24(ledColor24(settings));
 
     for (int i = 0; i < count; i++) {
-        const DepartureView& d = rows[i];
+        DepartureView d = rows[i];
+        if (!d.line) d.line = "";
+        if (!d.direction) d.direction = "";
         // The whole row of a vehicle that is leaving blinks.
-        if (settings.blinkArriving && isArriving(d) && !blinkOn(state.nowMs)) continue;
+        if (settings.blinkArriving && isArriving(d) && !blinkOn(state)) continue;
         switch (settings.style) {
             case Style::BvgPlatform:
                 drawPlatformRow(frame, d, i, led);
@@ -239,7 +257,7 @@ void renderDepartures(Frame& frame, const Settings& settings, const DepartureVie
     }
 
     if (state.stale) {
-        drawStaleMark(frame, isMonochrome(settings.style) ? led : kRed, state.nowMs);
+        drawStaleMark(frame, isMonochrome(settings.style) ? led : kRed, state);
     }
 }
 

@@ -96,7 +96,7 @@
             display: flex; align-items: center; gap: 8px;
             margin-bottom: 12px; cursor: pointer;
         }
-        .check-row input { width: 18px; height: 18px; accent-color: #ffcc00; }
+        .check-row input { flex: none; width: 18px; height: 18px; accent-color: #ffcc00; }
         .check-row span { font-size: 0.9rem; color: #eee; }
         .color-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
         .color-row input {
@@ -201,12 +201,12 @@
         <div class="card">
             <h2>Design</h2>
             <canvas id="screen-preview" class="screen-preview" width="640" height="160" role="img" aria-label="Live-Vorschau der LED-Anzeige"></canvas>
-            <p id="screen-preview-note" class="hint">Live-Vorschau: so sieht die Anzeige gerade aus.</p>
+            <p id="screen-preview-note" class="hint">Live-Vorschau: So sieht die Anzeige gerade aus.</p>
             <label for="display-style">Darstellung</label>
             <select id="display-style" class="select" onchange="saveDesign('style', this.value)">
                 <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
-                <option value="bvg_platform">BVG-Bahnsteig: einfarbig, 2 große Zeilen</option>
-                <option value="bvg_compact">BVG kompakt: einfarbig, 3 Zeilen</option>
+                <option value="bvg_platform">BVG-Bahnsteig: 2 große Zeilen</option>
+                <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
             </select>
             <div id="theme-row">
                 <label for="display-theme">LED-Farbe</label>
@@ -219,11 +219,11 @@
                     <option value="custom">Eigene Farbe</option>
                 </select>
                 <label id="led-color-row" class="color-row hidden">
-                    <input type="color" id="led-color" value="#f0d722" onchange="saveDesign('led_color', this.value)">
+                    <input type="color" id="led-color" value="#f0d722" onchange="queueColor(this.value)">
                     <span>Eigene Farbe wählen</span>
                 </label>
             </div>
-            <p id="theme-note" class="hint hidden">Die LED-Farbe gilt für die beiden BVG-Bahnsteig-Designs. „LED-Matrix“ zeigt jede Linie in ihrer eigenen Farbe.</p>
+            <p id="theme-note" class="hint hidden">Die LED-Farbe gilt für die beiden einfarbigen Designs. „LED-Matrix“ zeigt jede Linie in ihrer eigenen Farbe.</p>
             <label class="check-row">
                 <input type="checkbox" id="blink-arriving" onchange="saveDesign('blink_arriving', this.checked ? '1' : '0')">
                 <span>Zeile blinkt, wenn die Bahn sofort abfährt</span>
@@ -392,9 +392,8 @@
             if (statusData.free_heap) {
                 document.getElementById('info-heap').textContent = Math.round(statusData.free_heap / 1024) + ' KB';
             }
-            document.getElementById('screen-preview-note').textContent = statusData.display_sleeping
-                ? 'Nachtmodus: die Anzeige ist gerade aus.'
-                : 'Live-Vorschau: so sieht die Anzeige gerade aus.';
+            displaySleeping = !!statusData.display_sleeping;
+            updatePreviewNote();
             const staleEl = document.getElementById('info-stale');
             if (statusData.data_stale) {
                 staleEl.classList.remove('hidden');
@@ -634,9 +633,29 @@
         document.getElementById('led-color-row').classList.toggle('hidden', !custom);
     }
 
+    // What the device uses, as it last confirmed. A change it does not take
+    // is undone on the page, so the controls never show something else.
+    let deviceDesign = null;
+
+    function showDeviceDesign() {
+        if (!deviceDesign) return;
+        document.getElementById('display-style').value = deviceDesign.style;
+        document.getElementById('display-theme').value = deviceDesign.theme;
+        document.getElementById('led-color').value = deviceDesign.led_color;
+        document.getElementById('blink-arriving').checked = deviceDesign.blink_arriving === '1';
+        updateDesignControls();
+    }
+
+    let designMsgTimer = null;
+    function showDesignMsg(text, ok) {
+        const msgEl = document.getElementById('design-msg');
+        msgEl.innerHTML = '<div class="msg ' + (ok ? 'msg-success' : 'msg-error') + '">' + escHtml(text) + '</div>';
+        clearTimeout(designMsgTimer);
+        designMsgTimer = setTimeout(() => msgEl.innerHTML = '', ok ? 2500 : 5000);
+    }
+
     async function saveDesign(key, val) {
         updateDesignControls();
-        const msgEl = document.getElementById('design-msg');
         const reasons = {
             color_too_dark: 'Diese Farbe ist zu dunkel für die Anzeige.',
             bad_color: 'Diese Farbe kann die Anzeige nicht darstellen.'
@@ -647,20 +666,30 @@
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
                 body: key + '=' + encodeURIComponent(val)
             });
-            const data = await res.json();
-            if (data.ok) {
-                msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.ok) {
+                if (deviceDesign) deviceDesign[key] = val;
+                showDesignMsg('Gespeichert', true);
                 // The display redraws within a fraction of a second.
                 setTimeout(loadPreview, 200);
             } else {
-                msgEl.innerHTML = '<div class="msg msg-error">' +
-                    escHtml(reasons[data.code] || 'Das Design konnte nicht gespeichert werden.') + '</div>';
-                loadSettings();  // show what the device actually uses
+                showDesignMsg(res.status === 429
+                    ? 'Das Gerät ist nach falschen Anmeldeversuchen kurz gesperrt. Bitte gleich noch einmal versuchen.'
+                    : (reasons[data.code] || 'Das Design konnte nicht gespeichert werden.'), false);
+                showDeviceDesign();
             }
         } catch(e) {
-            msgEl.innerHTML = '<div class="msg msg-error">Keine Verbindung zum Gerät.</div>';
+            showDesignMsg('Keine Verbindung zum Gerät.', false);
+            showDeviceDesign();
         }
-        setTimeout(() => msgEl.innerHTML = '', 2500);
+    }
+
+    // Some browsers report every colour the pointer passes while the colour
+    // picker is open. Only the one it rests on is sent to the device.
+    let colorTimer = null;
+    function queueColor(val) {
+        clearTimeout(colorTimer);
+        colorTimer = setTimeout(() => saveDesign('led_color', val), 400);
     }
 
     // ===== Live preview =====
@@ -669,6 +698,15 @@
     // as one round LED.
     const SCREEN_W = 128, SCREEN_H = 32;
     let previewBusy = false;
+    let previewFailures = 0;
+    let displaySleeping = false;
+
+    function updatePreviewNote() {
+        document.getElementById('screen-preview-note').textContent =
+            previewFailures >= 3 ? 'Die Vorschau ist gerade nicht verfügbar.'
+            : displaySleeping ? 'Nachtmodus: Die Anzeige ist gerade aus.'
+            : 'Live-Vorschau: So sieht die Anzeige gerade aus.';
+    }
 
     function drawPreview(pixels) {
         const canvas = document.getElementById('screen-preview');
@@ -695,19 +733,29 @@
         // One request at a time, and none while nobody is looking.
         if (previewBusy || document.hidden) return;
         previewBusy = true;
+        let shown = false;
         try {
+            // The device answers 503 while it needs its memory for something
+            // else; the next picture follows soon enough.
             const res = await fetch('/api/screen', {cache: 'no-store'});
             if (res.ok) {
                 const data = await res.arrayBuffer();
-                if (data.byteLength === SCREEN_W * SCREEN_H * 2) drawPreview(new DataView(data));
+                if (data.byteLength === SCREEN_W * SCREEN_H * 2) {
+                    drawPreview(new DataView(data));
+                    shown = true;
+                }
             }
         } catch(e) {}
+        previewFailures = shown ? 0 : previewFailures + 1;
+        updatePreviewNote();
         previewBusy = false;
     }
 
     async function loadSettings() {
         try {
             const res = await fetch('/api/settings');
+            // An error answer has none of the settings in it.
+            if (!res.ok) return;
             const data = await res.json();
             if (data.dep_count) {
                 document.getElementById('dep-count').value = data.dep_count;
@@ -742,11 +790,13 @@
                 }
             });
             // Design
-            if (data.style) document.getElementById('display-style').value = data.style;
-            if (data.theme) document.getElementById('display-theme').value = data.theme;
-            if (data.led_color) document.getElementById('led-color').value = data.led_color;
-            document.getElementById('blink-arriving').checked = !!data.blink_arriving;
-            updateDesignControls();
+            if (data.style && data.theme && data.led_color) {
+                deviceDesign = {
+                    style: data.style, theme: data.theme, led_color: data.led_color,
+                    blink_arriving: data.blink_arriving ? '1' : '0'
+                };
+                showDeviceDesign();
+            }
             // Security — the password itself is never sent back by the device
             authCurrentlyEnabled = !!data.auth_enabled;
             document.getElementById('auth-enabled').checked = authCurrentlyEnabled;
@@ -849,6 +899,7 @@
 
     // Init
     initSleepSelects();
+    updateDesignControls();
     loadStatus();
     loadSettings();
     loadFirmwareVersion();
@@ -856,9 +907,11 @@
     // Refresh status every 30s
     setInterval(loadStatus, 30000);
 
-    // Live preview of the display, once per second
+    // Live preview of the display. Not once per second: a blinking row is lit
+    // for half a second and dark for half a second, and a picture taken every
+    // full second would always catch the same half.
     loadPreview();
-    setInterval(loadPreview, 1000);
+    setInterval(loadPreview, 1500);
 
     async function loadFirmwareVersion() {
         try {

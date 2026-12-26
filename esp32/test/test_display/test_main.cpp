@@ -496,7 +496,8 @@ static void test_rows_per_design() {
 
 // ===== designs =====
 
-static const FrameState kSteady = {0, false};
+// Time zero (everything that blinks is lit), fresh data.
+static const FrameState kIdle = {0, false};
 
 static void test_line_colours() {
     TEST_ASSERT_EQUAL_HEX32(0x528DBA, lineColor24("subway", "U7"));
@@ -511,7 +512,7 @@ static void test_line_colours() {
 static void test_matrix_design_uses_line_colours() {
     Frame f;
     const DepartureView rows[] = {dep("U7", "Rudow", 125)};
-    renderDepartures(f, settingsFor(Style::LedMatrix), rows, 1, kSteady);
+    renderDepartures(f, settingsFor(Style::LedMatrix), rows, 1, kIdle);
     TEST_ASSERT_EQUAL_HEX16(rgb24(0x528DBA), f.get(0, 1));     // badge
     TEST_ASSERT_TRUE(hasColor(f, rgb(255, 255, 255)));          // destination and badge text
     TEST_ASSERT_TRUE(hasColor(f, rgb(255, 204, 0)));            // the time, "2h"
@@ -523,8 +524,8 @@ static void test_matrix_design_picks_readable_badge_text() {
     Frame u4, u8;
     const DepartureView yellow[] = {dep("U4", "", 5)};
     const DepartureView blue[] = {dep("U8", "", 5)};
-    renderDepartures(u4, settingsFor(Style::LedMatrix), yellow, 1, kSteady);
-    renderDepartures(u8, settingsFor(Style::LedMatrix), blue, 1, kSteady);
+    renderDepartures(u4, settingsFor(Style::LedMatrix), yellow, 1, kIdle);
+    renderDepartures(u8, settingsFor(Style::LedMatrix), blue, 1, kIdle);
     const int badgeWidth = textWidth("U4", kNarrow) + 3;
     bool darkOnYellow = false, whiteOnYellow = false, whiteOnBlue = false;
     for (int y = 1; y < 10; y++) {
@@ -544,29 +545,29 @@ static void test_matrix_design_time_states() {
     Frame now, late, cancelled, unknown, hours;
 
     const DepartureView arriving[] = {dep("U7", "Rudow", 0)};
-    renderDepartures(now, s, arriving, 1, kSteady);
+    renderDepartures(now, s, arriving, 1, kIdle);
     TEST_ASSERT_TRUE(hasColor(now, rgb(0, 255, 0)));
 
     DepartureView delayed = dep("U7", "Rudow", 4);
     delayed.delaySeconds = 300;
-    renderDepartures(late, s, &delayed, 1, kSteady);
+    renderDepartures(late, s, &delayed, 1, kIdle);
     TEST_ASSERT_TRUE(hasColor(late, rgb(255, 0, 0)));
     TEST_ASSERT_FALSE(hasColor(late, rgb(255, 204, 0)));
 
     DepartureView gone = dep("U7", "Rudow", 4);
     gone.cancelled = true;
-    renderDepartures(cancelled, s, &gone, 1, kSteady);
+    renderDepartures(cancelled, s, &gone, 1, kIdle);
     TEST_ASSERT_TRUE(hasColor(cancelled, rgb(255, 0, 0)));
     TEST_ASSERT_TRUE(hasColor(cancelled, rgb(100, 100, 100)));  // destination greyed out
 
     // An unknown time is "--", not "jetzt".
     const DepartureView noTime[] = {dep("U7", "Rudow", -1)};
-    renderDepartures(unknown, s, noTime, 1, kSteady);
+    renderDepartures(unknown, s, noTime, 1, kIdle);
     TEST_ASSERT_FALSE(hasColor(unknown, rgb(0, 255, 0)));
     TEST_ASSERT_TRUE(hasColor(unknown, rgb(255, 204, 0)));
 
     const DepartureView farAway[] = {dep("U7", "Rudow", 125)};
-    renderDepartures(hours, s, farAway, 1, kSteady);
+    renderDepartures(hours, s, farAway, 1, kIdle);
     TEST_ASSERT_TRUE(hasColor(hours, rgb(255, 204, 0)));
 }
 
@@ -603,18 +604,18 @@ static void test_designs_show_their_number_of_rows() {
     for (Style style : kAllStyles) {
         const Settings s = settingsFor(style);
         Frame all, exact, none, null;
-        renderDepartures(all, s, rows, 5, kSteady);
-        renderDepartures(exact, s, rows, rowsFor(style), kSteady);
+        renderDepartures(all, s, rows, 5, kIdle);
+        renderDepartures(exact, s, rows, rowsFor(style), kIdle);
         TEST_ASSERT_TRUE_MESSAGE(sameFrame(all, exact), styleId(style));  // surplus ignored
 
-        renderDepartures(none, s, rows, 0, kSteady);
+        renderDepartures(none, s, rows, 0, kIdle);
         TEST_ASSERT_EQUAL_INT(0, litPixels(none));
-        renderDepartures(null, s, nullptr, 3, kSteady);
+        renderDepartures(null, s, nullptr, 3, kIdle);
         TEST_ASSERT_EQUAL_INT(0, litPixels(null));
 
         // One row fewer lights fewer LEDs: the last row really is drawn.
         Frame fewer;
-        renderDepartures(fewer, s, rows, rowsFor(style) - 1, kSteady);
+        renderDepartures(fewer, s, rows, rowsFor(style) - 1, kIdle);
         TEST_ASSERT_TRUE(litPixels(fewer) < litPixels(exact));
     }
 }
@@ -624,14 +625,16 @@ static void test_rendering_starts_from_a_clean_frame() {
         Frame dirty, clean;
         dirty.fillRect(0, 0, kWidth, kHeight, 0xFFFF);
         const DepartureView rows[] = {dep("U7", "Rudow", 5)};
-        renderDepartures(dirty, settingsFor(style), rows, 1, kSteady);
-        renderDepartures(clean, settingsFor(style), rows, 1, kSteady);
+        renderDepartures(dirty, settingsFor(style), rows, 1, kIdle);
+        renderDepartures(clean, settingsFor(style), rows, 1, kIdle);
         TEST_ASSERT_TRUE(sameFrame(dirty, clean));
     }
 }
 
-// Whatever the destination is, it stays clear of the time next to it.
-static void test_destination_never_runs_into_the_time() {
+// Whatever the destination and however long the line name: the destination
+// keeps two dark columns to the line on its left and to the time on its
+// right, and changes neither of them.
+static void test_destination_never_runs_into_line_or_time() {
     static const char* const kDirections[] = {
         "S+U Rathaus Spandau",
         "Sonnenallee/Baumschulenstr.",
@@ -641,8 +644,9 @@ static void test_destination_never_runs_into_the_time() {
         "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z",
         "                                        x",
     };
-    static const char* const kLines[] = {"U7", "M41", "RE66", "ICE 1578"};
-    static const int kMinutes[] = {-1, 0, 7, 28, 125};
+    static const char* const kLines[] = {"U7", "M41", "RE66", "ICE 1578",
+                                         "Schnellbus X11 Express über Flughafen"};
+    static const int kMinutes[] = {-1, 0, 7, 28, 125, 1000};
 
     for (Style style : kAllStyles) {
         const Settings s = settingsFor(style);
@@ -652,32 +656,33 @@ static void test_destination_never_runs_into_the_time() {
                     DepartureView d = dep(line, "", minutes);
                     d.cancelled = cancelled != 0;
 
-                    // Without a destination: where the line ends and the time starts.
+                    // Without a destination: the line and the time alone.
                     Frame bare;
-                    renderDepartures(bare, s, &d, 1, kSteady);
-                    int timeLeft = kWidth - 1;
-                    while (timeLeft > 0 && !columnLit(bare, timeLeft)) timeLeft--;
-                    int gap = 0;
-                    // Walk left over the time until two dark columns in a row.
-                    while (timeLeft > 0 && gap < 2) {
-                        timeLeft--;
-                        gap = columnLit(bare, timeLeft) ? 0 : gap + 1;
-                    }
-                    timeLeft += 2;  // first column of the time
+                    renderDepartures(bare, s, &d, 1, kIdle);
 
                     for (const char* direction : kDirections) {
                         d.direction = direction;
                         Frame f;
-                        renderDepartures(f, s, &d, 1, kSteady);
-                        std::string what = std::string(styleId(style)) + " " + line + " " + direction;
-                        TEST_ASSERT_FALSE_MESSAGE(columnLit(f, timeLeft - 1), what.c_str());
-                        TEST_ASSERT_FALSE_MESSAGE(columnLit(f, timeLeft - 2), what.c_str());
-                        // The time itself is untouched.
-                        for (int x = timeLeft; x < kWidth; x++) {
-                            for (int y = 0; y < kHeight; y++) {
-                                TEST_ASSERT_EQUAL_HEX16_MESSAGE(bare.get(x, y), f.get(x, y),
-                                                                what.c_str());
+                        renderDepartures(f, s, &d, 1, kIdle);
+                        const std::string what =
+                            std::string(styleId(style)) + " / " + line + " / " + direction;
+
+                        // Everything the destination added, and nothing else changed.
+                        int first = kWidth, last = -1;
+                        for (int y = 0; y < kHeight; y++) {
+                            for (int x = 0; x < kWidth; x++) {
+                                if (bare.get(x, y) != kBlack) {
+                                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(bare.get(x, y), f.get(x, y),
+                                                                    what.c_str());
+                                } else if (f.get(x, y) != kBlack) {
+                                    if (x < first) first = x;
+                                    if (x > last) last = x;
+                                }
                             }
+                        }
+                        if (last < 0) continue;  // no room for any of it
+                        for (int x = first - 2; x <= last + 2; x++) {
+                            TEST_ASSERT_FALSE_MESSAGE(columnLit(bare, x), what.c_str());
                         }
                     }
                 }
@@ -686,11 +691,42 @@ static void test_destination_never_runs_into_the_time() {
     }
 }
 
+// A line name of any length leaves the time where it is and room for a
+// destination.
+static void test_long_line_names_are_cut() {
+    for (Style style : kAllStyles) {
+        const Settings s = settingsFor(style);
+        const DepartureView shortLine[] = {dep("U7", "", 5)};
+        const DepartureView longLine[] = {dep("Schnellbus X11 Express über Flughafen", "", 5)};
+        const DepartureView longLineTo[] = {dep("Schnellbus X11 Express über Flughafen", "Rudow", 5)};
+        Frame a, b, c;
+        renderDepartures(a, s, shortLine, 1, kIdle);
+        renderDepartures(b, s, longLine, 1, kIdle);
+        renderDepartures(c, s, longLineTo, 1, kIdle);
+        // The time (right fifth of the display) is the same for both lines.
+        for (int y = 0; y < kHeight; y++) {
+            for (int x = kWidth - 26; x < kWidth; x++) {
+                TEST_ASSERT_EQUAL_HEX16_MESSAGE(a.get(x, y), b.get(x, y), styleId(style));
+            }
+        }
+        // The long name is wider than the short one, but ends before the
+        // middle of the display.
+        auto lineEnd = [](const Frame& f) {
+            int x = kWidth - 27;
+            while (x >= 0 && !columnLit(f, x)) x--;
+            return x;
+        };
+        TEST_ASSERT_TRUE_MESSAGE(lineEnd(b) > lineEnd(a), styleId(style));
+        TEST_ASSERT_TRUE_MESSAGE(lineEnd(b) < kWidth / 2, styleId(style));
+        TEST_ASSERT_TRUE_MESSAGE(litPixels(c) > litPixels(b), "destination is still drawn");
+    }
+}
+
 static void test_platform_design_layout() {
     const Settings s = settingsFor(Style::BvgPlatform);
     const DepartureView rows[2] = {dep("U7", "Rudow", 3), dep("U8", "Wittenau", 12)};
     Frame f;
-    renderDepartures(f, s, rows, 2, kSteady);
+    renderDepartures(f, s, rows, 2, kIdle);
     // Two rows of big text with a dark band between them.
     TEST_ASSERT_TRUE(rowLit(f, 0));
     TEST_ASSERT_TRUE(rowLit(f, 13));
@@ -706,8 +742,8 @@ static void test_platform_design_wraps_long_destinations() {
     Frame oneLine, twoLines;
     const DepartureView shortRow[] = {dep("U7", "Rudow", 3)};
     const DepartureView longRow[] = {dep("U7", "Sonnenallee/Baumschulenstr.", 3)};
-    renderDepartures(oneLine, s, shortRow, 1, kSteady);
-    renderDepartures(twoLines, s, longRow, 1, kSteady);
+    renderDepartures(oneLine, s, shortRow, 1, kIdle);
+    renderDepartures(twoLines, s, longRow, 1, kIdle);
     // In the destination column a single line sits in the middle of the row,
     // two lines use its full height.
     auto destRowLit = [](const Frame& f, int y) {
@@ -729,22 +765,22 @@ static void test_station_mark_is_dropped_only_when_needed() {
 
     const DepartureView longWith[] = {dep("U7", "S+U Rathaus Spandau", 0)};
     const DepartureView longWithout[] = {dep("U7", "Rathaus Spandau", 0)};
-    renderDepartures(with, s, longWith, 1, kSteady);
-    renderDepartures(without, s, longWithout, 1, kSteady);
+    renderDepartures(with, s, longWith, 1, kIdle);
+    renderDepartures(without, s, longWithout, 1, kIdle);
     TEST_ASSERT_TRUE(sameFrame(with, without));
 
     const DepartureView shortWith[] = {dep("U8", "S+U Wittenau", 7)};
     const DepartureView shortWithout[] = {dep("U8", "Wittenau", 7)};
-    renderDepartures(kept, s, shortWith, 1, kSteady);
-    renderDepartures(plain, s, shortWithout, 1, kSteady);
+    renderDepartures(kept, s, shortWith, 1, kIdle);
+    renderDepartures(plain, s, shortWithout, 1, kIdle);
     TEST_ASSERT_FALSE(sameFrame(kept, plain));
 
     // A destination that consists of nothing but the mark is left alone.
     Frame markOnly, empty;
     const DepartureView onlyMark[] = {dep("U8", "S+U ", 7)};
     const DepartureView noDest[] = {dep("U8", "", 7)};
-    renderDepartures(markOnly, s, onlyMark, 1, kSteady);
-    renderDepartures(empty, s, noDest, 1, kSteady);
+    renderDepartures(markOnly, s, onlyMark, 1, kIdle);
+    renderDepartures(empty, s, noDest, 1, kIdle);
     TEST_ASSERT_FALSE(sameFrame(markOnly, empty));
 }
 
@@ -799,27 +835,73 @@ static void test_cancelled_and_unknown_rows_do_not_blink() {
 }
 
 static void test_stale_mark_blinks_in_the_corner() {
-    const DepartureView rows[3] = {dep("U7", "Rudow", 3), dep("U8", "Wittenau", 12),
-                                   dep("U9", "Osloer Str.", 15)};
+    // The last row once as an ordinary departure and once cancelled: the
+    // "fällt aus" of the platform design ends closest to the corner.
+    for (int cancelledLast = 0; cancelledLast < 2; cancelledLast++) {
+        for (Style style : kAllStyles) {
+            DepartureView rows[3] = {dep("U7", "Rudow", 3), dep("U8", "Wittenau", 12),
+                                     dep("U9", "Osloer Str.", 15)};
+            rows[rowsFor(style) - 1].cancelled = cancelledLast != 0;
+            const Settings s = settingsFor(style);
+            Frame fresh, staleOn, staleOff;
+            renderDepartures(fresh, s, rows, 3, FrameState{0, false});
+            renderDepartures(staleOn, s, rows, 3, FrameState{0, true});
+            renderDepartures(staleOff, s, rows, 3, FrameState{500, true});
+            TEST_ASSERT_TRUE(sameFrame(fresh, staleOff));
+            TEST_ASSERT_FALSE(sameFrame(fresh, staleOn));
+            // The mark sits where no design draws anything else, with a dark
+            // column between it and the nearest text...
+            for (int y = kHeight - 2; y < kHeight; y++) {
+                for (int x = kWidth - 3; x < kWidth; x++) {
+                    TEST_ASSERT_EQUAL_HEX16_MESSAGE(kBlack, fresh.get(x, y), styleId(style));
+                }
+                for (int x = kWidth - 2; x < kWidth; x++) {
+                    TEST_ASSERT_TRUE(staleOn.get(x, y) != kBlack);
+                }
+            }
+            // ...and is the only difference.
+            TEST_ASSERT_EQUAL_INT(litPixels(fresh) + 4, litPixels(staleOn));
+            const Color expected = isMonochrome(style) ? rgb24(ledColor24(s)) : rgb(255, 0, 0);
+            TEST_ASSERT_EQUAL_HEX16(expected, staleOn.get(kWidth - 1, kHeight - 1));
+        }
+    }
+}
+
+// A steady picture, for when the panel is not redrawn for a while: whatever
+// blinks is lit, at any time.
+static void test_steady_frame_shows_everything_that_blinks() {
+    const DepartureView rows[2] = {dep("U7", "Rudow", 0), dep("U8", "Wittenau", 7)};
+    for (Style style : kAllStyles) {
+        Settings s = settingsFor(style);
+        s.blinkArriving = true;
+        FrameState lit, dark, held;
+        lit.nowMs = 0;
+        lit.stale = true;
+        dark.nowMs = 500;
+        dark.stale = true;
+        held.nowMs = 500;
+        held.stale = true;
+        held.steady = true;
+        Frame a, b, c;
+        renderDepartures(a, s, rows, 2, lit);
+        renderDepartures(b, s, rows, 2, dark);
+        renderDepartures(c, s, rows, 2, held);
+        TEST_ASSERT_FALSE(sameFrame(a, b));
+        TEST_ASSERT_TRUE_MESSAGE(sameFrame(a, c), styleId(style));
+    }
+}
+
+// A missing string is drawn as an empty one.
+static void test_null_strings_are_empty_strings() {
     for (Style style : kAllStyles) {
         const Settings s = settingsFor(style);
-        Frame fresh, staleOn, staleOff;
-        renderDepartures(fresh, s, rows, 3, FrameState{0, false});
-        renderDepartures(staleOn, s, rows, 3, FrameState{0, true});
-        renderDepartures(staleOff, s, rows, 3, FrameState{500, true});
-        TEST_ASSERT_TRUE(sameFrame(fresh, staleOff));
-        TEST_ASSERT_FALSE(sameFrame(fresh, staleOn));
-        // The mark sits where no design draws anything else...
-        for (int y = kHeight - 2; y < kHeight; y++) {
-            for (int x = kWidth - 2; x < kWidth; x++) {
-                TEST_ASSERT_EQUAL_HEX16(kBlack, fresh.get(x, y));
-                TEST_ASSERT_TRUE(staleOn.get(x, y) != kBlack);
-            }
-        }
-        // ...and is the only difference.
-        TEST_ASSERT_EQUAL_INT(litPixels(fresh) + 4, litPixels(staleOn));
-        const Color expected = isMonochrome(style) ? rgb24(ledColor24(s)) : rgb(255, 0, 0);
-        TEST_ASSERT_EQUAL_HEX16(expected, staleOn.get(kWidth - 1, kHeight - 1));
+        DepartureView nothing = dep(nullptr, nullptr, 5, nullptr);
+        DepartureView empty = dep("", "", 5, "");
+        Frame a, b;
+        renderDepartures(a, s, &nothing, 1, kIdle);
+        renderDepartures(b, s, &empty, 1, kIdle);
+        TEST_ASSERT_TRUE_MESSAGE(sameFrame(a, b), styleId(style));
+        TEST_ASSERT_TRUE(litPixels(a) > 0);  // the time
     }
 }
 
@@ -841,7 +923,7 @@ static void test_designs_survive_hostile_input() {
         const DepartureView big[3] = {dep(huge.c_str(), huge.c_str(), 1),
                                       dep(huge.c_str(), "", 22), dep("", huge.c_str(), 333)};
         Frame f;
-        renderDepartures(f, s, big, 3, kSteady);
+        renderDepartures(f, s, big, 3, kIdle);
         TEST_ASSERT_TRUE(litPixels(f) > 0);
     }
 }
@@ -954,13 +1036,16 @@ int main(int, char**) {
     RUN_TEST(test_one_colour_designs_use_one_colour);
     RUN_TEST(test_designs_show_their_number_of_rows);
     RUN_TEST(test_rendering_starts_from_a_clean_frame);
-    RUN_TEST(test_destination_never_runs_into_the_time);
+    RUN_TEST(test_destination_never_runs_into_line_or_time);
+    RUN_TEST(test_long_line_names_are_cut);
     RUN_TEST(test_platform_design_layout);
     RUN_TEST(test_platform_design_wraps_long_destinations);
     RUN_TEST(test_station_mark_is_dropped_only_when_needed);
     RUN_TEST(test_arriving_row_blinks_when_enabled);
     RUN_TEST(test_cancelled_and_unknown_rows_do_not_blink);
     RUN_TEST(test_stale_mark_blinks_in_the_corner);
+    RUN_TEST(test_steady_frame_shows_everything_that_blinks);
+    RUN_TEST(test_null_strings_are_empty_strings);
     RUN_TEST(test_designs_survive_hostile_input);
     RUN_TEST(test_message_is_centred);
     RUN_TEST(test_message_takes_up_to_three_lines);

@@ -18,10 +18,12 @@
 #include <ArduinoJson.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Update.h>
+#include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
 #include <ESPmDNS.h>
 #include <mbedtls/sha256.h>
+#include <memory>
 
 #include "config.h"
 #include "core_http.h"
@@ -65,7 +67,7 @@ int activeStationIdx = 0;
 Departure departures[BVG_MAX_DEPARTURES];
 int departureCount = 0;
 int depCountSetting = 6;
-bool scrollEnabled = false;       // Scroll disabled by default: show first 3
+bool scrollEnabled = false;       // Off: the display shows the next departures only
 int scrollSpeedSetting = 3000;    // ms between scroll steps
 
 String wifiSSID = "";
@@ -80,12 +82,16 @@ bool displaySleeping = false;
 
 // Brightness
 int brightnessSetting = 80;  // 0-255
+// Set by the web server task when the brightness was changed; loop() puts it
+// on the panel. Only loop() talks to the panel (see presentFrame()).
+volatile bool brightnessDirty = false;
 
 // ===== Display =====
 // Everything is drawn into `frame` and copied to the panel by presentFrame();
-// nothing else writes to the panel. `shownFrame` is what the panel shows right
-// now. It is also what /api/screen hands to the portal's live preview, from
-// the web server task — frameLock keeps that copy and loop() apart.
+// nothing else writes to the panel, and only loop() and what it calls does
+// so. `shownFrame` is what the panel shows right now. It is also what
+// /api/screen hands to the portal's live preview, from the web server task —
+// frameLock keeps that copy and loop() apart.
 display::Frame frame;
 display::Frame shownFrame;
 SemaphoreHandle_t frameLock = nullptr;
@@ -96,9 +102,15 @@ static_assert(display::kWidth == MATRIX_WIDTH && display::kHeight == MATRIX_HEIG
 display::Settings displaySettings;
 // A vehicle stays on the display this long after its departure time.
 #define DEPARTED_GRACE_SECONDS 60
-// /api/screen copies the picture for its response. It only does so while this
-// much memory is free in one piece, so that the preview never takes the
-// memory a departure request (TLS) needs at the same moment.
+// presentFrame() writes only the pixels that changed. Every so often it
+// writes all of them, so that panel and `shownFrame` cannot drift apart for
+// longer than this, whatever the cause.
+#define PANEL_REFRESH_INTERVAL 5000
+// /api/screen copies the picture for its response (8 KB, plus about 6 KB the
+// web server needs to send it). It only does so while this much memory is
+// free in one piece, so that the preview never takes the memory a departure
+// request needs at the same moment (a TLS connection asks for about 17 KB in
+// one piece).
 #define SCREEN_MIN_FREE_BLOCK 32768
 
 // API provider
@@ -210,7 +222,8 @@ void fetchDepartures();
 void parseDeparturesAppend(Stream& stream);
 void sortDepartures();
 void presentFrame();
-void renderDisplay();
+void renderDisplay(bool steady = false);
+void showSteadyFrame();
 void renderSetupScreen();
 void renderTextCentered(const char* text, uint16_t color);
 void loadSettings();
@@ -283,6 +296,12 @@ void loop() {
         pendingRebootAt = 0;
         if (pendingFactoryReset) factoryReset();
         else ESP.restart();
+    }
+
+    // A brightness chosen in the portal
+    if (brightnessDirty) {
+        brightnessDirty = false;
+        matrix->setBrightness8(brightnessSetting);
     }
 
     // Network work handed over by the (non-blocking) web handlers
@@ -370,8 +389,11 @@ void loop() {
         lastFetchTime = 0;
     }
 
-    // Skip fetch and render while sleeping
+    // Skip fetch and render while sleeping. The panel stays dark, also after
+    // something else has drawn on it (the progress of an update that failed).
     if (displaySleeping) {
+        frame.clear();
+        presentFrame();
         delay(1000);
         return;
     }
@@ -379,12 +401,13 @@ void loop() {
     // Fetch departures periodically
     if (now - lastFetchTime >= BVG_REFRESH_INTERVAL || lastFetchTime == 0) {
         if (WiFi.status() == WL_CONNECTED && ntpSynced) {
+            showSteadyFrame();
             fetchDepartures();
         }
         lastFetchTime = now;
     }
 
-    // Scroll display
+    // Redraw: countdown, scrolling and blinking
     if (now - lastScrollTime >= SCROLL_SPEED) {
         renderDisplay();
         lastScrollTime = now;
@@ -558,12 +581,16 @@ bool isOwnHost(AsyncWebServerRequest* request) {
     return core::isAllowedHost(request->host().c_str(), allowed, 4);
 }
 
-// Repeated wrong passwords are slowed down: after AUTH_MAX_FAILURES in a row
-// every attempt is refused for AUTH_LOCKOUT_MS, so guessing over the network
-// is limited to a handful of tries per minute.
+// Repeated wrong passwords are slowed down: after AUTH_MAX_FAILURES with less
+// than AUTH_LOCKOUT_MS between one and the next, every attempt is refused for
+// AUTH_LOCKOUT_MS, so guessing over the network is limited to a handful of
+// tries per minute. A correct password does not reset the count: the portal
+// of a signed-in owner asks the device something every second or two, and
+// would otherwise wipe out an attacker's failures as fast as they are counted.
 #define AUTH_MAX_FAILURES 5
 #define AUTH_LOCKOUT_MS 30000
 int authFailures = 0;
+unsigned long authLastFailure = 0;
 unsigned long authLockedUntil = 0;  // 0 = not locked
 
 // Gate for every page and API endpoint.
@@ -595,15 +622,19 @@ bool checkAuth(AsyncWebServerRequest* request) {
     if (!request->authenticate(AUTH_USERNAME, authPassword.c_str())) {
         // A browser's first request carries no credentials at all; only a
         // request that tried and failed counts as an attempt.
-        if (request->hasHeader("Authorization") && ++authFailures >= AUTH_MAX_FAILURES) {
-            authFailures = 0;
-            authLockedUntil = millis() + AUTH_LOCKOUT_MS;
-            if (authLockedUntil == 0) authLockedUntil = 1;
+        if (request->hasHeader("Authorization")) {
+            const unsigned long now = millis();
+            if (now - authLastFailure >= AUTH_LOCKOUT_MS) authFailures = 0;
+            authLastFailure = now;
+            if (++authFailures >= AUTH_MAX_FAILURES) {
+                authFailures = 0;
+                authLockedUntil = now + AUTH_LOCKOUT_MS;
+                if (authLockedUntil == 0) authLockedUntil = 1;
+            }
         }
         request->requestAuthentication();
         return false;
     }
-    authFailures = 0;
     return true;
 }
 
@@ -662,6 +693,9 @@ void setupWebServer() {
         doc["data_stale"] = (lastSuccessfulFetch > 0 && millis() - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
         doc["display_sleeping"] = displaySleeping;
         doc["free_heap"] = ESP.getFreeHeap();
+        // The largest piece of it: what /api/screen and a TLS connection need.
+        doc["largest_free_block"] =
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         // Diagnostics
         doc["firmware"] = FW_VERSION;
         doc["time_valid"] = timeIsValid();
@@ -999,7 +1033,7 @@ void setupWebServer() {
                 // Values above the limit (an older portal page, a script) are
                 // capped rather than refused.
                 brightnessSetting = min(val, MAX_BRIGHTNESS);
-                matrix->setBrightness8(brightnessSetting);
+                brightnessDirty = true;  // loop() applies it
                 changed = true;
             }
         }
@@ -1075,17 +1109,34 @@ void setupWebServer() {
     // (RGB565, low byte first): 8192 bytes.
     server.on("/api/screen", HTTP_GET, [](AsyncWebServerRequest* request) {
         if (!checkAuth(request)) return;
-        if (ESP.getMaxAllocHeap() < SCREEN_MIN_FREE_BLOCK) {
+        // The response is sent in pieces after this handler has returned, so
+        // it gets its own copy: one complete picture, never half of the next.
+        // The preview is a convenience and must never cost the device its
+        // memory: when it is short, the answer is "not now". (The largest
+        // block is asked of the heap that malloc() uses; ESP.getMaxAllocHeap()
+        // also counts memory that cannot hold data.)
+        uint8_t* copy = nullptr;
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= SCREEN_MIN_FREE_BLOCK) {
+            copy = (uint8_t*)malloc(display::Frame::kBytes);
+        }
+        if (copy == nullptr) {
             request->send(503, "application/json", "{\"error\":\"busy\"}");
             return;
         }
-        // The response is sent in pieces after this handler has returned, so
-        // it gets its own copy: one complete picture, never half of the next.
-        AsyncResponseStream* response =
-            request->beginResponseStream("application/octet-stream", display::Frame::kBytes);
         xSemaphoreTake(frameLock, portMAX_DELAY);
-        response->write((const uint8_t*)shownFrame.data(), display::Frame::kBytes);
+        memcpy(copy, shownFrame.data(), display::Frame::kBytes);
         xSemaphoreGive(frameLock);
+
+        // Freed when the response is, whether it was sent in full or not.
+        std::shared_ptr<uint8_t> picture(copy, free);
+        AsyncWebServerResponse* response = request->beginResponse(
+            "application/octet-stream", display::Frame::kBytes,
+            [picture](uint8_t* buffer, size_t maxLen, size_t index) -> size_t {
+                if (index >= display::Frame::kBytes) return 0;
+                const size_t n = min(maxLen, (size_t)display::Frame::kBytes - index);
+                memcpy(buffer, picture.get() + index, n);
+                return n;
+            });
         response->addHeader("Cache-Control", "no-store");
         request->send(response);
     });
@@ -1279,6 +1330,9 @@ void processPendingJob() {
         }
         return;
     }
+
+    // The display is not redrawn while the request below is under way.
+    if (jobType != JOB_FIRMWARE_UPDATE) showSteadyFrame();
 
     switch (jobType) {
         case JOB_STATION_SEARCH: runStationSearch(); break;
@@ -1697,7 +1751,13 @@ void sortDepartures() {
 // Copies the frame to the panel. Only pixels that differ from what the panel
 // already shows are written: an unchanged picture costs nothing, and the
 // panel is never blanked between two frames, which used to show as flicker.
+// Every PANEL_REFRESH_INTERVAL all pixels are written.
 void presentFrame() {
+    static unsigned long lastFullRefresh = 0;
+    const unsigned long nowMs = millis();
+    const bool all = nowMs - lastFullRefresh >= PANEL_REFRESH_INTERVAL;
+    if (all) lastFullRefresh = nowMs;
+
     const display::Color* next = frame.data();
     const display::Color* current = shownFrame.data();
     bool changed = false;
@@ -1707,6 +1767,8 @@ void presentFrame() {
             if (next[i] != current[i]) {
                 matrix->drawPixel(x, y, next[i]);
                 changed = true;
+            } else if (all) {
+                matrix->drawPixel(x, y, next[i]);
             }
         }
     }
@@ -1716,7 +1778,9 @@ void presentFrame() {
     xSemaphoreGive(frameLock);
 }
 
-void renderDisplay() {
+// `steady` draws everything that blinks in its lit state: for a picture that
+// stays on the panel for a while, see showSteadyFrame().
+void renderDisplay(bool steady) {
     // One copy per frame: the web server task may change the design while
     // this frame is being drawn.
     const display::Settings settings = displaySettings;
@@ -1771,8 +1835,18 @@ void renderDisplay() {
     display::FrameState state;
     state.nowMs = nowMs;
     state.stale = (lastSuccessfulFetch > 0 && nowMs - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
+    state.steady = steady;
     display::renderDepartures(frame, settings, views, count, state);
     presentFrame();
+}
+
+// Called before loop() is busy with a network request for up to a few
+// seconds and cannot redraw. Without it, a departure that blinks ("sofort")
+// would stay dark for all of that time whenever the request starts in the
+// dark half of the blink.
+void showSteadyFrame() {
+    if (appMode != MODE_RUNNING || displaySleeping) return;
+    renderDisplay(true);
 }
 
 // One line of status text in the middle of the display.

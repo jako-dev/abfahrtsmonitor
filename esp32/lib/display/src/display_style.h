@@ -37,13 +37,14 @@ struct Settings {
     bool blinkArriving = false;
 };
 
-// "led_matrix", "bvg_platform", "bvg_compact" — the same names the Home
-// Assistant card uses for its styles.
+// "led_matrix", "bvg_platform", "bvg_compact". The first two are the names
+// the Home Assistant card uses for its styles; the third exists only here.
 const char* styleId(Style style);
 // False (and *out untouched) for anything that is not a known id.
 bool styleFromId(const char* id, Style* out);
 
-// "bvg", "bvg_white", "amber", "red", "green", "custom".
+// "bvg", "bvg_white", "amber" (as in the Home Assistant card), "red",
+// "green", "custom" (only here).
 const char* themeId(Theme theme);
 bool themeFromId(const char* id, Theme* out);
 
