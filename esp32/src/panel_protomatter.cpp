@@ -31,7 +31,7 @@ static_assert(PANEL_HEIGHT == 32, "the address lines above are those of a panel 
 // Set once the driver runs. show() waits for the driver's interrupt to swap
 // the picture in, so it must never be called on a driver that did not start.
 static Adafruit_Protomatter* matrix = nullptr;
-static uint8_t levels[core::kDimmingLevels];
+static uint16_t levels[core::kDimmingLevels];
 static const char* startErrorText = "";
 
 const char* driverName() { return "Adafruit Protomatter"; }

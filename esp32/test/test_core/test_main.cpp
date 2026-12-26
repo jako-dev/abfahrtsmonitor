@@ -4,6 +4,8 @@
 
 #include <string.h>
 
+#include <initializer_list>
+
 #include "core_dimming.h"
 #include "core_http.h"
 #include "core_image.h"
@@ -341,41 +343,46 @@ static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
+// The driver's step (0..31) a table entry is nearest to.
+static int dimStep(uint16_t fine) {
+    return (fine + core::kDimmingStep / 2) / core::kDimmingStep;
+}
+
 static void test_dimming_table_follows_the_eye() {
-    uint8_t table[core::kDimmingLevels];
+    uint16_t table[core::kDimmingLevels];
 
     // Full brightness: black stays black, white stays white, and a mid grey
     // (half the number) is about a fifth of the light, not half.
     core::dimmingTable(255, table);
-    TEST_ASSERT_EQUAL_UINT8(0, table[0]);
-    TEST_ASSERT_EQUAL_UINT8(31, table[31]);
-    TEST_ASSERT_EQUAL_UINT8(6, table[16]);
+    TEST_ASSERT_EQUAL_UINT16(0, table[0]);
+    TEST_ASSERT_EQUAL_UINT16(31 * core::kDimmingStep, table[31]);
+    TEST_ASSERT_EQUAL_INT(6, dimStep(table[16]));
 
     // The firmware's default brightness (80 of 255): a third of the light.
     core::dimmingTable(80, table);
-    TEST_ASSERT_EQUAL_UINT8(10, table[31]);
-    TEST_ASSERT_EQUAL_UINT8(2, table[16]);
+    TEST_ASSERT_EQUAL_INT(10, dimStep(table[31]));
+    TEST_ASSERT_EQUAL_INT(2, dimStep(table[16]));
 
     // Off is off.
     core::dimmingTable(0, table);
-    for (size_t i = 0; i < core::kDimmingLevels; i++) TEST_ASSERT_EQUAL_UINT8(0, table[i]);
+    for (size_t i = 0; i < core::kDimmingLevels; i++) TEST_ASSERT_EQUAL_UINT16(0, table[i]);
 }
 
-// Whatever the brightness: brighter never becomes darker, and what was drawn
-// stays visible.
+// Whatever the brightness: brighter never becomes darker, and a level that
+// is lit never counts as off.
 static void test_dimming_never_reorders_or_loses_a_level() {
-    uint8_t table[core::kDimmingLevels];
+    uint16_t table[core::kDimmingLevels];
     for (int brightness = 1; brightness <= 255; brightness++) {
         core::dimmingTable((uint8_t)brightness, table);
-        TEST_ASSERT_EQUAL_UINT8(0, table[0]);
+        TEST_ASSERT_EQUAL_UINT16(0, table[0]);
         for (size_t i = 1; i < core::kDimmingLevels; i++) {
             TEST_ASSERT_TRUE(table[i] >= 1);
-            TEST_ASSERT_TRUE(table[i] <= 31);
+            TEST_ASSERT_TRUE(table[i] <= 31 * core::kDimmingStep);
             TEST_ASSERT_TRUE(table[i] >= table[i - 1]);
         }
     }
     // More brightness never makes a level darker either.
-    uint8_t dimmer[core::kDimmingLevels];
+    uint16_t dimmer[core::kDimmingLevels];
     core::dimmingTable(1, dimmer);
     for (int brightness = 2; brightness <= 255; brightness++) {
         core::dimmingTable((uint8_t)brightness, table);
@@ -384,8 +391,44 @@ static void test_dimming_never_reorders_or_loses_a_level() {
     }
 }
 
+// The lowest brightness still leaves a step between black and white: a text
+// has to stay apart from a background that is lit.
+static void test_dimming_keeps_two_steps_at_the_lowest_brightness() {
+    uint16_t lowest[core::kDimmingLevels];
+    core::dimmingTable(core::kDimmingMinBrightness, lowest);
+    TEST_ASSERT_EQUAL_INT(2, dimStep(lowest[31]));
+
+    // Anything lower, other than off, is that brightness.
+    uint16_t table[core::kDimmingLevels];
+    for (int brightness = 1; brightness < core::kDimmingMinBrightness; brightness++) {
+        core::dimmingTable((uint8_t)brightness, table);
+        TEST_ASSERT_EQUAL_MEMORY(lowest, table, sizeof(lowest));
+    }
+    // The setting just below it would have been a single step, which is why
+    // the limit is where it is.
+    TEST_ASSERT_TRUE(31.0f * (core::kDimmingMinBrightness - 1) / 255.0f < 1.5f);
+
+    for (int brightness = 1; brightness <= 255; brightness++) {
+        core::dimmingTable((uint8_t)brightness, table);
+        const uint16_t white = core::dimColor(0xFFFF, table);
+        TEST_ASSERT_TRUE((white & 0x1F) >= 2);
+    }
+}
+
+// The three channels of what dimColor() returns, as the driver's steps.
+struct DimSteps {
+    int r, g, b;
+};
+static DimSteps dimSteps(uint16_t rgb565Colour, const uint16_t table[core::kDimmingLevels]) {
+    const uint16_t out = core::dimColor(rgb565Colour, table);
+    // Green's sixth bit only repeats its top one.
+    const int g6 = (out >> 5) & 0x3F;
+    TEST_ASSERT_EQUAL_INT(((g6 >> 1) << 1) | (g6 >> 5), g6);
+    return {(out >> 11) & 0x1F, g6 >> 1, out & 0x1F};
+}
+
 static void test_dimmed_colours_keep_their_hue() {
-    uint8_t table[core::kDimmingLevels];
+    uint16_t table[core::kDimmingLevels];
 
     core::dimmingTable(255, table);
     TEST_ASSERT_EQUAL_HEX16(0x0000, core::dimColor(0x0000, table));
@@ -394,30 +437,78 @@ static void test_dimmed_colours_keep_their_hue() {
     TEST_ASSERT_EQUAL_HEX16(0x07E0, core::dimColor(0x07E0, table));
     TEST_ASSERT_EQUAL_HEX16(0x001F, core::dimColor(0x001F, table));
 
-    // A grey has the same level on all three channels at every brightness.
-    // Green is handed over with six bits: the five of the level, the top one
-    // repeated at the bottom, which is how the driver widens red and blue.
+    // A grey has the same step on all three channels at every brightness.
     for (int brightness = 1; brightness <= 255; brightness++) {
         core::dimmingTable((uint8_t)brightness, table);
         for (int value = 0; value <= 255; value += 5) {
-            const uint16_t out = core::dimColor(rgb565((uint8_t)value, (uint8_t)value, (uint8_t)value), table);
-            const uint8_t r = (uint8_t)(out >> 11);
-            const uint8_t g6 = (uint8_t)((out >> 5) & 0x3F);
-            const uint8_t b = (uint8_t)(out & 0x1F);
-            // Below 8 the grey has no red or blue left in RGB565 itself.
-            if (value >= 8) TEST_ASSERT_EQUAL_UINT8(r, b);
-            if (value >= 8) TEST_ASSERT_EQUAL_UINT8((uint8_t)((r << 1) | (r >> 4)), g6);
+            const DimSteps grey = dimSteps(rgb565((uint8_t)value, (uint8_t)value, (uint8_t)value), table);
+            TEST_ASSERT_EQUAL_INT(grey.r, grey.g);
+            TEST_ASSERT_EQUAL_INT(grey.r, grey.b);
         }
     }
 
-    // The faintest green there is (the one bit red and blue do not have)
-    // does not round to black.
     core::dimmingTable(40, table);
-    TEST_ASSERT_NOT_EQUAL(0, core::dimColor(0x0020, table));
+    // The one bit green has more than red and blue takes no part: a colour
+    // that is nothing but that bit is black.
+    TEST_ASSERT_EQUAL_HEX16(0x0000, core::dimColor(0x0020, table));
     // A channel that is off stays off: amber does not turn white.
-    const uint16_t amber = core::dimColor(rgb565(255, 163, 0), table);
-    TEST_ASSERT_EQUAL_UINT8(0, amber & 0x1F);
-    TEST_ASSERT_TRUE((amber >> 11) > ((amber >> 6) & 0x1F));  // still more red than green
+    const DimSteps amber = dimSteps(rgb565(255, 163, 0), table);
+    TEST_ASSERT_EQUAL_INT(0, amber.b);
+    TEST_ASSERT_TRUE(amber.r > amber.g);  // still more red than green
+    TEST_ASSERT_TRUE(amber.g > 0);
+}
+
+// Whatever was drawn stays on the panel, and nothing lights up that was not
+// drawn: every colour there is, at four brightnesses.
+static void test_dimming_drops_no_colour_and_adds_no_channel() {
+    uint16_t table[core::kDimmingLevels];
+    for (int brightness : {1, (int)core::kDimmingMinBrightness, 80, 255}) {
+        core::dimmingTable((uint8_t)brightness, table);
+        for (int r = 0; r < 32; r++) {
+            for (int g = 0; g < 32; g++) {
+                for (int b = 0; b < 32; b++) {
+                    const uint16_t colour = (uint16_t)((r << 11) | (g << 6) | b);
+                    const uint16_t out = core::dimColor(colour, table);
+                    const int outR = (out >> 11) & 0x1F, outG = (out >> 6) & 0x1F, outB = out & 0x1F;
+                    if (colour == 0) {
+                        TEST_ASSERT_EQUAL_HEX16(0, out);
+                    } else if (out == 0) {
+                        TEST_FAIL_MESSAGE("a colour that was drawn came out black");
+                    }
+                    if ((r == 0 && outR != 0) || (g == 0 && outG != 0) || (b == 0 && outB != 0)) {
+                        TEST_FAIL_MESSAGE("a channel that was off came out lit");
+                    }
+                    // The strongest channel going in is among the strongest coming out.
+                    const int top = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                    const int outTop = outR > outG ? (outR > outB ? outR : outB) : (outG > outB ? outG : outB);
+                    if ((r == top && outR != outTop) || (g == top && outG != outTop) || (b == top && outB != outTop)) {
+                        TEST_FAIL_MESSAGE("the strongest channel of a colour did not stay the strongest");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The designs with a lit background (mvg, db, sbahn_berlin, kvb) draw white
+// on a dark blue. Its small parts of red and green must not be raised to the
+// level of the blue, or the blue turns grey and, on a dim panel, the same as
+// the text on it.
+static void test_dimming_keeps_a_dark_blue_blue_and_apart_from_white() {
+    const uint16_t grounds[] = {rgb565(0x00, 0x00, 0x70), rgb565(0x00, 0x14, 0x48), rgb565(0x0A, 0x0C, 0x6E),
+                                rgb565(0x0C, 0x1A, 0x50)};
+    uint16_t table[core::kDimmingLevels];
+    for (int brightness = 1; brightness <= 255; brightness++) {
+        core::dimmingTable((uint8_t)brightness, table);
+        const DimSteps white = dimSteps(0xFFFF, table);
+        for (uint16_t ground : grounds) {
+            const DimSteps steps = dimSteps(ground, table);
+            TEST_ASSERT_TRUE(steps.b >= 1);
+            TEST_ASSERT_EQUAL_INT(0, steps.r);
+            TEST_ASSERT_EQUAL_INT(0, steps.g);
+            TEST_ASSERT_TRUE(white.b > steps.b);
+        }
+    }
 }
 
 // What core::foldToAscii makes of a UTF-8 string, decoded the way
@@ -507,6 +598,9 @@ int main() {
     RUN_TEST(test_image_head_is_collected_from_pieces);
     RUN_TEST(test_dimming_table_follows_the_eye);
     RUN_TEST(test_dimming_never_reorders_or_loses_a_level);
+    RUN_TEST(test_dimming_keeps_two_steps_at_the_lowest_brightness);
+    RUN_TEST(test_dimming_drops_no_colour_and_adds_no_channel);
+    RUN_TEST(test_dimming_keeps_a_dark_blue_blue_and_apart_from_white);
     RUN_TEST(test_dimmed_colours_keep_their_hue);
     RUN_TEST(test_station_names_fold_to_ascii);
     return UNITY_END();
