@@ -2,7 +2,11 @@
 // Run with:  pio test -e native
 #include <unity.h>
 
+#include <string.h>
+
+#include "core_dimming.h"
 #include "core_http.h"
+#include "core_image.h"
 #include "core_manifest.h"
 #include "core_text.h"
 #include "core_time.h"
@@ -160,6 +164,262 @@ void test_digest_matches_hex() {
     TEST_ASSERT_FALSE(core::isHexDigest("0123", 3));
 }
 
+// ===== Which board an image is for =====
+
+// The first bytes of an application image as esptool writes it, with this
+// firmware's board marker behind the application description. `board` may be
+// nullptr for an image that carries no marker.
+static void makeImageHead(uint8_t* head, uint16_t chipId, const char* board) {
+    memset(head, 0x5A, core::kImageHeadSize);
+    head[0] = 0xE9;
+    head[12] = (uint8_t)(chipId & 0xFF);
+    head[13] = (uint8_t)(chipId >> 8);
+    const uint8_t appDescMagic[4] = {0x32, 0x54, 0xCD, 0xAB};
+    memcpy(head + 0x20, appDescMagic, sizeof(appDescMagic));
+    if (board) {
+        core::BoardMarker marker = {CORE_BOARD_MARKER_MAGIC, {0}};
+        strncpy(marker.board, board, sizeof(marker.board) - 1);
+        memcpy(head + core::kImageBoardMarkerOffset, &marker, sizeof(marker));
+    }
+}
+
+static const uint16_t CHIP_ESP32 = 0x0000;
+static const uint16_t CHIP_ESP32S3 = 0x0009;
+
+static void test_board_id_is_file_name_safe() {
+    TEST_ASSERT_TRUE(core::isValidBoardId("esp32dev"));
+    TEST_ASSERT_TRUE(core::isValidBoardId("matrixportal-s3"));
+    TEST_ASSERT_TRUE(core::isValidBoardId("a"));
+    TEST_ASSERT_TRUE(core::isValidBoardId("12345678901234567890123"));    // 23, the longest that fits
+    TEST_ASSERT_FALSE(core::isValidBoardId("123456789012345678901234"));  // 24: no room for the NUL
+    TEST_ASSERT_FALSE(core::isValidBoardId(""));
+    TEST_ASSERT_FALSE(core::isValidBoardId(nullptr));
+    TEST_ASSERT_FALSE(core::isValidBoardId("-s3"));
+    TEST_ASSERT_FALSE(core::isValidBoardId("ESP32dev"));
+    TEST_ASSERT_FALSE(core::isValidBoardId("esp32 dev"));
+    TEST_ASSERT_FALSE(core::isValidBoardId("esp32/dev"));
+    TEST_ASSERT_FALSE(core::isValidBoardId("../esp32dev"));
+    TEST_ASSERT_FALSE(core::isValidBoardId("esp32dev.bin"));
+    TEST_ASSERT_FALSE(core::isValidBoardId("esp32_dev"));
+}
+
+static void test_image_for_this_board_is_accepted() {
+    uint8_t head[core::kImageHeadSize];
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    TEST_ASSERT_EQUAL(core::IMAGE_OK, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+    makeImageHead(head, CHIP_ESP32S3, "matrixportal-s3");
+    TEST_ASSERT_EQUAL(core::IMAGE_OK, core::checkImageHead(head, sizeof(head), CHIP_ESP32S3, "matrixportal-s3"));
+    // More of the image than needed does no harm.
+    uint8_t longer[core::kImageHeadSize + 100];
+    memset(longer, 0, sizeof(longer));
+    memcpy(longer, head, sizeof(head));
+    TEST_ASSERT_EQUAL(core::IMAGE_OK, core::checkImageHead(longer, sizeof(longer), CHIP_ESP32S3, "matrixportal-s3"));
+}
+
+// The case this exists for: the image of one board offered to the other.
+static void test_image_for_another_board_is_refused() {
+    uint8_t head[core::kImageHeadSize];
+    makeImageHead(head, CHIP_ESP32S3, "matrixportal-s3");
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32S3, "matrixportal-s3"));
+
+    // Same chip, other board: the chip ID alone would have let it through.
+    makeImageHead(head, CHIP_ESP32S3, "other-s3-board");
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32S3, "matrixportal-s3"));
+    // Same name, other chip: a marker that lies does not get past the header.
+    makeImageHead(head, CHIP_ESP32, "matrixportal-s3");
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32S3, "matrixportal-s3"));
+    // The ID is compared whole, not by its beginning.
+    makeImageHead(head, CHIP_ESP32, "esp32dev-v2");
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev-v2"));
+    // A device that cannot name its own board takes nothing.
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32, ""));
+    TEST_ASSERT_EQUAL(core::IMAGE_WRONG_BOARD, core::checkImageHead(head, sizeof(head), CHIP_ESP32, nullptr));
+}
+
+static void test_image_without_marker_is_not_firmware() {
+    uint8_t head[core::kImageHeadSize];
+
+    // Built before boards were told apart, or another project's firmware.
+    makeImageHead(head, CHIP_ESP32, nullptr);
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+
+    // Too short to tell, down to nothing at all.
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head) - 1, CHIP_ESP32, "esp32dev"));
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, 0, CHIP_ESP32, "esp32dev"));
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(nullptr, sizeof(head), CHIP_ESP32, "esp32dev"));
+
+    // Not an image: a text file, a merged flash dump that starts elsewhere.
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    head[0] = '{';
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+
+    // A bootloader image has the magic byte but no application description.
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    head[0x20] ^= 0xFF;
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+
+    // A marker whose board field is not a clean, terminated ID.
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    memset(head + core::kImageBoardMarkerOffset + 8, 'a', 24);  // no NUL
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+    makeImageHead(head, CHIP_ESP32, "esp32dev");
+    head[core::kImageBoardMarkerOffset + 8 + 20] = 'x';  // something behind the NUL
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+    makeImageHead(head, CHIP_ESP32, "ESP32DEV");
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "ESP32DEV"));
+    makeImageHead(head, CHIP_ESP32, "");
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE, core::checkImageHead(head, sizeof(head), CHIP_ESP32, "esp32dev"));
+}
+
+static void test_image_names_its_board() {
+    uint8_t head[core::kImageHeadSize];
+    char board[24];
+    makeImageHead(head, CHIP_ESP32S3, "matrixportal-s3");
+    TEST_ASSERT_TRUE(core::imageBoardId(head, sizeof(head), board, sizeof(board)));
+    TEST_ASSERT_EQUAL_STRING("matrixportal-s3", board);
+
+    makeImageHead(head, CHIP_ESP32, nullptr);
+    strcpy(board, "stale");
+    TEST_ASSERT_FALSE(core::imageBoardId(head, sizeof(head), board, sizeof(board)));
+    TEST_ASSERT_EQUAL_STRING("", board);
+
+    // A buffer the ID does not fit into is left empty, not overrun.
+    makeImageHead(head, CHIP_ESP32S3, "matrixportal-s3");
+    char tiny[8] = "1234567";
+    TEST_ASSERT_FALSE(core::imageBoardId(head, sizeof(head), tiny, sizeof(tiny)));
+    TEST_ASSERT_EQUAL_STRING("", tiny);
+}
+
+// An upload arrives in pieces of whatever size the network delivers.
+static void test_image_head_is_collected_from_pieces() {
+    uint8_t image[core::kImageHeadSize + 50];
+    makeImageHead(image, CHIP_ESP32S3, "matrixportal-s3");
+    memset(image + core::kImageHeadSize, 0xEE, 50);
+
+    // One byte at a time.
+    core::ImageHead head;
+    for (size_t i = 0; i < core::kImageHeadSize; i++) {
+        TEST_ASSERT_FALSE(head.complete());
+        TEST_ASSERT_EQUAL_UINT(1, head.feed(image + i, 1));
+    }
+    TEST_ASSERT_TRUE(head.complete());
+    TEST_ASSERT_EQUAL_UINT(0, head.feed(image, 10));  // takes no more
+    TEST_ASSERT_EQUAL_MEMORY(image, head.bytes, core::kImageHeadSize);
+    TEST_ASSERT_EQUAL(core::IMAGE_OK, core::checkImageHead(head.bytes, head.length, CHIP_ESP32S3, "matrixportal-s3"));
+
+    // Two uneven pieces, the second reaching past the head: only the missing
+    // part is taken, the rest is the caller's to write.
+    head.reset();
+    TEST_ASSERT_EQUAL_UINT(100, head.feed(image, 100));
+    TEST_ASSERT_EQUAL_UINT(core::kImageHeadSize - 100, head.feed(image + 100, sizeof(image) - 100));
+    TEST_ASSERT_TRUE(head.complete());
+    TEST_ASSERT_EQUAL_MEMORY(image, head.bytes, core::kImageHeadSize);
+
+    // Everything at once.
+    head.reset();
+    TEST_ASSERT_EQUAL_UINT(core::kImageHeadSize, head.feed(image, sizeof(image)));
+    TEST_ASSERT_TRUE(head.complete());
+
+    // A file that ends before the head is full never becomes complete, and
+    // what there is of it is not an image.
+    head.reset();
+    head.feed(image, 40);
+    TEST_ASSERT_FALSE(head.complete());
+    TEST_ASSERT_EQUAL(core::IMAGE_NOT_FIRMWARE,
+                      core::checkImageHead(head.bytes, head.length, CHIP_ESP32S3, "matrixportal-s3"));
+    TEST_ASSERT_EQUAL_UINT(0, head.feed(nullptr, 10));
+}
+
+// ===== Brightness for a panel driver that has no brightness control =====
+
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static void test_dimming_table_follows_the_eye() {
+    uint8_t table[core::kDimmingLevels];
+
+    // Full brightness: black stays black, white stays white, and a mid grey
+    // (half the number) is about a fifth of the light, not half.
+    core::dimmingTable(255, table);
+    TEST_ASSERT_EQUAL_UINT8(0, table[0]);
+    TEST_ASSERT_EQUAL_UINT8(31, table[31]);
+    TEST_ASSERT_EQUAL_UINT8(6, table[16]);
+
+    // The firmware's default brightness (80 of 255): a third of the light.
+    core::dimmingTable(80, table);
+    TEST_ASSERT_EQUAL_UINT8(10, table[31]);
+    TEST_ASSERT_EQUAL_UINT8(2, table[16]);
+
+    // Off is off.
+    core::dimmingTable(0, table);
+    for (size_t i = 0; i < core::kDimmingLevels; i++) TEST_ASSERT_EQUAL_UINT8(0, table[i]);
+}
+
+// Whatever the brightness: brighter never becomes darker, and what was drawn
+// stays visible.
+static void test_dimming_never_reorders_or_loses_a_level() {
+    uint8_t table[core::kDimmingLevels];
+    for (int brightness = 1; brightness <= 255; brightness++) {
+        core::dimmingTable((uint8_t)brightness, table);
+        TEST_ASSERT_EQUAL_UINT8(0, table[0]);
+        for (size_t i = 1; i < core::kDimmingLevels; i++) {
+            TEST_ASSERT_TRUE(table[i] >= 1);
+            TEST_ASSERT_TRUE(table[i] <= 31);
+            TEST_ASSERT_TRUE(table[i] >= table[i - 1]);
+        }
+    }
+    // More brightness never makes a level darker either.
+    uint8_t dimmer[core::kDimmingLevels];
+    core::dimmingTable(1, dimmer);
+    for (int brightness = 2; brightness <= 255; brightness++) {
+        core::dimmingTable((uint8_t)brightness, table);
+        for (size_t i = 0; i < core::kDimmingLevels; i++) TEST_ASSERT_TRUE(table[i] >= dimmer[i]);
+        memcpy(dimmer, table, sizeof(dimmer));
+    }
+}
+
+static void test_dimmed_colours_keep_their_hue() {
+    uint8_t table[core::kDimmingLevels];
+
+    core::dimmingTable(255, table);
+    TEST_ASSERT_EQUAL_HEX16(0x0000, core::dimColor(0x0000, table));
+    TEST_ASSERT_EQUAL_HEX16(0xFFFF, core::dimColor(0xFFFF, table));
+    TEST_ASSERT_EQUAL_HEX16(0xF800, core::dimColor(0xF800, table));  // pure red stays pure red
+    TEST_ASSERT_EQUAL_HEX16(0x07E0, core::dimColor(0x07E0, table));
+    TEST_ASSERT_EQUAL_HEX16(0x001F, core::dimColor(0x001F, table));
+
+    // A grey has the same level on all three channels at every brightness.
+    // Green is handed over with six bits: the five of the level, the top one
+    // repeated at the bottom, which is how the driver widens red and blue.
+    for (int brightness = 1; brightness <= 255; brightness++) {
+        core::dimmingTable((uint8_t)brightness, table);
+        for (int value = 0; value <= 255; value += 5) {
+            const uint16_t out = core::dimColor(rgb565((uint8_t)value, (uint8_t)value, (uint8_t)value), table);
+            const uint8_t r = (uint8_t)(out >> 11);
+            const uint8_t g6 = (uint8_t)((out >> 5) & 0x3F);
+            const uint8_t b = (uint8_t)(out & 0x1F);
+            // Below 8 the grey has no red or blue left in RGB565 itself.
+            if (value >= 8) TEST_ASSERT_EQUAL_UINT8(r, b);
+            if (value >= 8) TEST_ASSERT_EQUAL_UINT8((uint8_t)((r << 1) | (r >> 4)), g6);
+        }
+    }
+
+    // The faintest green there is (the one bit red and blue do not have)
+    // does not round to black.
+    core::dimmingTable(40, table);
+    TEST_ASSERT_NOT_EQUAL(0, core::dimColor(0x0020, table));
+    // A channel that is off stays off: amber does not turn white.
+    const uint16_t amber = core::dimColor(rgb565(255, 163, 0), table);
+    TEST_ASSERT_EQUAL_UINT8(0, amber & 0x1F);
+    TEST_ASSERT_TRUE((amber >> 11) > ((amber >> 6) & 0x1F));  // still more red than green
+}
+
 // What core::foldToAscii makes of a UTF-8 string, decoded the way
 // lib/display does it. The German umlauts and the sharp s never get here from
 // the panel: lib/display picks them out first, and what it draws for them is
@@ -239,6 +499,15 @@ int main() {
     RUN_TEST(test_trusted_origin_decision);
     RUN_TEST(test_release_tag_is_url_safe);
     RUN_TEST(test_digest_matches_hex);
+    RUN_TEST(test_board_id_is_file_name_safe);
+    RUN_TEST(test_image_for_this_board_is_accepted);
+    RUN_TEST(test_image_for_another_board_is_refused);
+    RUN_TEST(test_image_without_marker_is_not_firmware);
+    RUN_TEST(test_image_names_its_board);
+    RUN_TEST(test_image_head_is_collected_from_pieces);
+    RUN_TEST(test_dimming_table_follows_the_eye);
+    RUN_TEST(test_dimming_never_reorders_or_loses_a_level);
+    RUN_TEST(test_dimmed_colours_keep_their_hue);
     RUN_TEST(test_station_names_fold_to_ascii);
     return UNITY_END();
 }

@@ -396,7 +396,9 @@ static web server over HTTPS (the service worker needs it).
 ## ESP32 hardware display
 
 The `esp32/` directory holds firmware for a physical departure display built
-from an ESP32 and two HUB75 RGB LED matrix panels. It is a
+from an ESP32 board and two HUB75 RGB LED matrix panels. Two boards are
+supported: the Adafruit MatrixPortal S3, which plugs into the panel, and a
+plain ESP32 DevKit wired by hand (see [Components](#components)). It is a
 [PlatformIO](https://platformio.org/) project and independent of the web app:
 the device fetches departures itself and serves its own configuration page.
 
@@ -437,8 +439,8 @@ printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
 - **Firmware updates over WiFi**, from a GitHub release or by uploading a
   `.bin` file (see [Firmware updates](#firmware-updates))
 - Watchdog that reboots the device if it hangs for 60 seconds
-- Factory reset from the configuration page or by holding the BOOT button for
-  five seconds
+- Factory reset from the configuration page or by holding a button on the
+  board for five seconds (DOWN on the MatrixPortal S3, BOOT on the DevKit)
 - Password protection for the configuration page, set up together with the
   WiFi; requests from other websites and under foreign host names are refused
 
@@ -491,16 +493,84 @@ needs a C++ compiler (`g++` or `clang++`) and the Python package Pillow.
 
 | Component | Notes |
 |-----------|-------|
-| ESP32 DevKit V1 (30-pin) | Any ESP32-WROOM-32 board; the build target is `esp32dev` |
+| Controller board | One of the two boards below |
 | HUB75 LED matrix 64×32 (×2) | P3 or P4 pitch, chained for 128×32 |
 | 5 V power supply (≥ 4 A) | Each panel draws up to 2 A at full white |
 | Jumper wires / IDC ribbon | HUB75 connection |
 
-The firmware initialises the panels with the **FM6126A** driver setting. Panels
-with a different driver chip may stay dark or show artefacts until
-`mxconfig.driver` in `esp32/src/main.cpp` is changed to match.
+**Boards.** The firmware is built once per board, and each build only fits
+its own board:
+
+| Board | Build target | Panel connection | Reset button |
+|-------|--------------|------------------|--------------|
+| [Adafruit MatrixPortal S3](https://www.adafruit.com/product/5778) (ESP32-S3, 8 MB flash) | `matrixportal-s3` | Plugs into the panel's HUB75 socket, or sits on a ribbon cable | DOWN |
+| ESP32 DevKit V1 (30-pin) or any other ESP32-WROOM-32 board | `esp32dev` | Jumper wires, see [Wiring](#wiring) | BOOT |
+
+The build target is also the board's name in the update files
+(`abfahrtsmonitor-matrixportal-s3.bin`, `abfahrtsmonitor-esp32dev.bin`). A
+device refuses firmware built for the other board, uploaded or downloaded
+(see [Firmware updates](#firmware-updates)).
+
+**Panel driver chips.** Panels with FM6126A-type driver chips stay dark until
+they are sent a wake-up sequence. Both builds send it on every start; panels
+with other chips ignore it. On the DevKit build it is the `FM6126A` setting
+in `esp32/src/panel_i2s_dma.cpp`; a panel that shows artefacts with it may
+need another value there.
+
+**Two panel libraries.** The DevKit build drives the panels with
+[ESP32-HUB75-MatrixPanel-DMA](https://github.com/mrcodetastic/ESP32-HUB75-MatrixPanel-DMA).
+The MatrixPortal S3 build uses Adafruit's own
+[Protomatter](https://github.com/adafruit/Adafruit_Protomatter) instead,
+because the first library's README advises against it on this very board
+when WiFi is needed (users report the WiFi connection dropping while the
+panel runs). Protomatter is plainer: 32 brightness steps per colour instead
+of 256 and no brightness setting of its own, so the firmware dims by
+darkening the colours. The colours are matched to the other build as closely
+as 32 steps allow; the further the display is dimmed the coarser they get,
+and below a brightness of about 12 it does not get any darker. To try the
+other library on a MatrixPortal S3 anyway:
+
+```bash
+PLATFORMIO_BUILD_FLAGS="-DPANEL_DRIVER=PANEL_DRIVER_I2S_DMA" pio run -e matrixportal-s3 --target upload
+```
+
+The MatrixPortal S3 build compiles, and its dimming and the board check of
+the update path are unit tested, but **it has not run on a board yet**.
 
 ### Wiring
+
+Both boards drive the same chain: the board feeds the **input** of the first
+panel, a ribbon cable goes from that panel's output to the input of the
+second. Seen from the front, the panel at the board is the **right** one. If
+the display has to hang upside down, build with `-DPANEL_ROTATE_180` (add it
+to `build_flags` in `esp32/platformio.ini`).
+
+**Adafruit MatrixPortal S3.** Plug the board into the HUB75 input of the
+first panel, or connect the two with a 16-pin ribbon cable (as the printed
+enclosure does). No signal wires are needed. Leave the address-E solder
+jumper on the back alone; it is for panels with 64 rows.
+
+Power for two panels has to come from the 5 V supply, not through the board:
+
+```
+5V PSU ─────┬──► Panel 1 (5V / GND)
+            ├──► Panel 2 (5V / GND)
+            └──► MatrixPortal S3: the two screw terminals (5V / GND)
+```
+
+The board's screw terminals are wired straight to its USB socket. Adafruit
+therefore advises against feeding the board through them: with the power
+supply on **and** a USB cable to a computer plugged in, the supply pushes
+into the computer's USB port, which can damage it. So with this wiring:
+
+> Connect the board's USB socket to a computer only while the power supply
+> is unplugged. The USB port then powers the panels as well.
+
+The alternative without that rule is to leave the terminals unconnected and
+power the board from a USB charger. The pins and buttons of the board are in
+[Adafruit's guide](https://learn.adafruit.com/adafruit-matrixportal-s3/pinouts).
+
+**ESP32 DevKit.**
 
 ```
 ESP32 Pin    HUB75 Signal    HUB75 Pin
@@ -523,7 +593,6 @@ GPIO 15  ──► OE              15
 GND      ──► GND             16
 ```
 
-**Power:**
 ```
 5V PSU ─────┬──► Panel 1 (5V / GND)
             ├──► Panel 2 (5V / GND)
@@ -532,25 +601,37 @@ GND      ──► GND             16
 
 > Do not power panels from the ESP32's 5V pin.
 
-The pin mapping lives in `esp32/src/config.h`.
+The pins of both boards are in `esp32/src/board.h`.
 
 ### Flashing
 
-With [PlatformIO](https://platformio.org/install/cli) installed:
+With [PlatformIO](https://platformio.org/install/cli) installed, build and
+upload for your board and watch the serial output:
 
 ```bash
 cd esp32
-pio run --target upload
+pio run -e matrixportal-s3 --target upload   # or: -e esp32dev
 pio device monitor --baud 115200
 ```
 
+On the **MatrixPortal S3**, put the board into its bootloader for the first
+upload: hold BOOT, press RESET, release BOOT. When the upload has finished,
+press RESET to start the firmware. Later uploads often work without the
+buttons; if the upload cannot find the board, use them again.
+The upload replaces what the board shipped with (CircuitPython and Adafruit's
+UF2 bootloader, the drive that appears after a double-click on RESET) with
+the firmware and the standard ESP32 bootloader: only that one can go back to
+the previous firmware after a failed update. Adafruit's guide has a
+[factory reset image](https://learn.adafruit.com/adafruit-matrixportal-s3/factory-reset)
+that restores the original state.
+
 Every push that touches `esp32/` is also built by the **Build & Release
-Firmware** workflow, which keeps the resulting `abfahrtsmonitor.bin` as a build
-artifact.
+Firmware** workflow, which keeps the images of both boards
+(`abfahrtsmonitor-<board>.bin`) as a build artifact.
 
 ### First-time setup
 
-1. Power on. The ESP32 opens the WiFi network **"Abfahrtsmonitor"** (no
+1. Power on. The device opens the WiFi network **"Abfahrtsmonitor"** (no
    password) and the panel shows the network name and IP address.
 2. Connect with a phone or laptop. The captive portal opens.
 3. Enter your WiFi credentials and choose a **device password** (at least 8
@@ -576,11 +657,11 @@ device. No reflashing is needed.
 | Design | `led_matrix`, `bvg_platform` or `bvg_compact`, with live preview (see [Display designs](#display-designs)) |
 | LED colour | For the one-colour designs: BVG yellow, white, amber, red, green or a colour of your own |
 | Blinking | Optional: the row of a vehicle that is leaving blinks |
-| Brightness | 5–230 (capped so two panels stay below 5 A, see `MAX_BRIGHTNESS` in `config.h`) |
+| Brightness | 5–230 (capped so two panels stay below 5 A, see `MAX_BRIGHTNESS` in `config.h`). On the MatrixPortal S3 the steps are coarser, see [Components](#components) |
 | Transport filters | Per type, same set as the web app |
 | Night mode | Display and polling off between two full hours |
 | Security | Password for the configuration page (HTTP Basic Auth, user `admin`), chosen during setup |
-| Firmware | Check for a release, install it, or upload a `.bin` |
+| Firmware | Check for a release, install it, or upload the `.bin` for this board |
 | Factory reset | Wipes all settings, including WiFi credentials |
 
 ### Data sources of the display
@@ -625,12 +706,12 @@ requests a day. The rest is yours:
 **Your own server.** Transitous runs [MOTIS](https://github.com/motis-project/motis),
 and the firmware talks to any other MOTIS server the same way. A build can add
 one as a fourth source through build flags, with no change to the code. Add
-them to the `build_flags` of `[env:esp32dev]` in `esp32/platformio.ini`:
+them to the `build_flags` of the `[firmware]` section in
+`esp32/platformio.ini`, which both boards share:
 
 ```ini
 build_flags =
     -DCORE_DEBUG_LEVEL=1
-    -DBOARD_HAS_PSRAM=0
     '-D TRANSIT_CUSTOM_HOST="motis.example.org"'
     '-D TRANSIT_CUSTOM_PATH="/transit"'
     '-D TRANSIT_CUSTOM_LABEL="Mein Server"'
@@ -656,24 +737,34 @@ against recorded answers of the real services (`pio test -e native`).
 ### Firmware updates
 
 **From a GitHub release.** On the configuration page, click *Nach Updates
-suchen* and then *Update installieren*. The device reads the manifest
-(`abfahrtsmonitor.json`) of the latest
+suchen* and then *Update installieren*. The device reads the manifest for its
+board (`abfahrtsmonitor-<board>.json`, for example
+`abfahrtsmonitor-matrixportal-s3.json`) of the latest
 [release](https://github.com/jako-dev/abfahrtsmonitor/releases) of this
-repository, and installs `abfahrtsmonitor.bin` only if the release is newer
-than what is running and the downloaded image has the size and SHA-256
-checksum the manifest states. The page shows the progress and, if something
-fails, the reason; the device then keeps the firmware it had. The address
-updates come from is fixed in the firmware (`config.h`) and cannot be set
-through the page.
+repository, and installs `abfahrtsmonitor-<board>.bin` only if the release is
+newer than what is running, the image is built for this board and it has the
+size and SHA-256 checksum the manifest states. The page shows the progress
+and, if something fails, the reason; the device then keeps the firmware it
+had. The address updates come from is fixed in the firmware (`config.h`) and
+cannot be set through the page.
 
-**By upload.** Choose a `.bin` file under *Manuell flashen*. Any version can
-be uploaded, older ones included.
+**By upload.** Choose the `.bin` file for this board under *Manuell flashen*;
+the card names the board and the file. Any version can be uploaded, older
+ones included, as long as it is built for this board.
+
+**One image per board.** Every image names the board it was built for, and a
+device checks that name before it writes anything: an image for the other
+board, and a file that is not this firmware at all, is refused with a message
+on the page. That also holds for images built before boards were told apart,
+which carry no name; a device running this firmware or newer does not take
+them.
 
 How releases are made: publishing a GitHub release triggers the build
-workflow, which stamps the firmware with the release tag as its version
-(`v1.2.0` becomes `1.2.0`) and attaches `abfahrtsmonitor.bin` and the
-manifest to the release. Signing, the manifest format and the rollback are
-described in [docs/firmware-updates.md](docs/firmware-updates.md).
+workflow, which builds the firmware for every board, stamps it with the
+release tag as its version (`v1.2.0` becomes `1.2.0`) and attaches each
+board's image and manifest to the release. Signing, the manifest format and
+the rollback are described in
+[docs/firmware-updates.md](docs/firmware-updates.md).
 
 Things to know before relying on it:
 
@@ -728,21 +819,25 @@ abfahrtsmonitor/
 │   └── images/             # Screenshots used in this README
 │       └── display/        # The display designs, rendered by esp32/tools/preview
 ├── esp32/
-│   ├── platformio.ini      # PlatformIO config; every version pinned exactly
+│   ├── platformio.ini      # PlatformIO config, one environment per board; every version pinned exactly
+│   ├── partitions/         # Flash layout of the MatrixPortal S3 build
 │   ├── src/
 │   │   ├── main.cpp        # Firmware (WiFi, API, LED, web server, OTA)
-│   │   ├── config.h        # Pin mappings & constants
+│   │   ├── board.h         # What differs between the boards: pins, panel driver, button, board ID
+│   │   ├── config.h        # Constants shared by all boards
+│   │   ├── panel.h         # The LED panel behind one interface ...
+│   │   ├── panel_*.cpp     # ... and one implementation per panel library
 │   │   ├── web_portal.h    # Linker symbols for the embedded configuration page
 │   │   ├── update_key.h    # Public key for signed updates (empty = unsigned)
 │   │   └── version.h       # Generated by CI on release builds, not committed
 │   ├── web/
 │   │   └── portal.html     # The configuration page, embedded at build time
 │   ├── lib/
-│   │   ├── core/           # Pure helpers (time, versions, request checks) with no Arduino dependency
+│   │   ├── core/           # Pure helpers (time, versions, request checks, which board an image is for) with no Arduino dependency
 │   │   ├── display/        # The display designs: fonts, layouts, colours; no Arduino dependency
 │   │   ├── transit/        # Departure sources: BVG/VBB and Transitous requests and parsing
 │   │   └── fwverify/       # Signature check for updates (mbedTLS only)
-│   ├── tools/              # Helper scripts for the release workflow
+│   ├── tools/              # Helper scripts for the release workflow (signing key, board check of built images)
 │   │   └── preview/        # Renders the display designs to PNG files on the computer
 │   └── test/
 │       ├── test_core/      # Host unit tests: pio test -e native
@@ -755,15 +850,16 @@ abfahrtsmonitor/
     ├── scripts/
     │   └── preview-index.sh    # Generates the /preview/ listing page
     └── workflows/
-        ├── build-firmware.yml  # Tests and builds the firmware; attaches the .bin to releases
+        ├── build-firmware.yml  # Tests and builds the firmware for every board; attaches the images to releases
         ├── test-web.yml        # Syntax check and unit tests for the web app
         └── pages.yml           # Publishes the web app + per-branch previews
 ```
 
 The web app is plain HTML, CSS and JavaScript without a framework, a bundler
 or a package manager. Leaflet is the only third-party code and is vendored.
-The firmware depends on ESP32-HUB75-MatrixPanel-DMA, ArduinoJson,
-ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
+The firmware depends on ESP32-HUB75-MatrixPanel-DMA or Adafruit Protomatter
+(one per board), Adafruit GFX, ArduinoJson, ESPAsyncWebServer and AsyncTCP,
+declared in `esp32/platformio.ini`.
 
 ## Troubleshooting
 
@@ -782,20 +878,24 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 
 | Problem | What to check |
 |---------|---------------|
-| Panel stays dark | 5 V power; shared GND with the ESP32; night mode; panel driver chip (see [Components](#components)) |
+| Panel stays dark | 5 V power; shared GND with the board; night mode; panel driver chip (see [Components](#components)); the serial monitor says at start whether the panel driver came up |
+| Left and right half of the picture are swapped | The panels are chained in the other order: the board belongs on the right-hand panel, seen from the front |
+| WiFi keeps dropping on a MatrixPortal S3 | Make sure the build uses Protomatter (the default); the serial monitor names the panel driver at start. See [Components](#components) |
 | Garbled display | HUB75 wiring, loose jumpers |
 | "Warte auf Daten..." does not go away | No station added, no internet, or the data source is down. The serial monitor shows the HTTP status |
 | Blinking dot in the bottom right corner | No successful poll for more than five minutes. Check WiFi and internet |
 | Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
-| No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
-| Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
+| No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold the reset button (DOWN on the MatrixPortal S3, BOOT on the DevKit) for five seconds to reset it |
+| Upload fails when flashing | DevKit: hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini`. MatrixPortal S3: hold BOOT, press RESET, release BOOT, then upload and press RESET afterwards |
 | Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; the two one-colour designs show lower case and umlauts. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
 | Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
 | A station is marked *Andere Datenquelle* | It was saved with another data source and is not shown. Click *Stationen übertragen*, or search for it again |
 | A station is marked *Kennung veraltet* | Transitous renamed the dataset the station's ID came from. The display keeps working by the station's position; *Stationen übertragen* fetches the new ID |
 | No delays shown | Only the `led_matrix` design marks a delay (red minutes when more than two minutes late); the one-colour designs show the real-time minutes without a mark. On Transitous the feed for that operator may carry no real time: in Berlin, use BVG or VBB |
 | Departures stopped after an update or a source change | The serial monitor shows the HTTP status or the TLS error of each request |
-| Update check finds a release but cannot install it | The release has no `abfahrtsmonitor.bin` asset |
+| Update check finds a release but cannot install it | The release has no `abfahrtsmonitor-<board>.bin` asset for this board |
+| Upload refused: *für ein anderes Board gebaut* | The file is the image of the other board. The firmware card names the file this device needs |
+| Upload refused: *keine Firmware für dieses Gerät* | Not an image of this firmware, or one built before boards were told apart (it names no board) |
 
 ## Security
 
@@ -813,7 +913,7 @@ into a public `config.json`.
   card. A device that was set up with firmware older than this behaviour has
   no password until one is set there. After five wrong passwords in quick
   succession the device refuses logins for 30 seconds. There is no recovery for a lost
-  password short of a factory reset (hold BOOT for five seconds).
+  password short of a factory reset (hold the reset button for five seconds).
 - The device only answers requests addressed to **its own IP address or
   `abfahrtsmonitor.local`**, and refuses changes that another website tries to
   send through your browser. If you put it behind a reverse proxy under a

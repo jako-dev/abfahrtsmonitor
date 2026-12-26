@@ -1,0 +1,26 @@
+# Partition table of the MatrixPortal S3 build (8 MB flash).
+#
+# The layout is Adafruit's own for this board ("partitions-8MB-tinyuf2.csv"
+# in arduino-esp32), so nothing has to be repartitioned to take the board
+# back to its factory state or to CircuitPython.
+#
+# It is kept here under another name on purpose. For a table whose name ends
+# in "tinyuf2.csv" PlatformIO flashes Adafruit's TinyUF2 bootloader, and that
+# one does not go back to the previous firmware when a new one fails to
+# start. With this file the standard bootloader is flashed, the same as on
+# the ESP32 DevKit, and the firmware's update supervision works (see
+# docs/firmware-updates.md). The price: a double-click on RESET no longer
+# opens the UF2 drive.
+#
+# "uf2" still holds the TinyUF2 application, which PlatformIO writes with
+# every upload; "ffat" is unused. The firmware reads the size of an update
+# slot from this table, so the slots can be resized here without touching
+# the code.
+#
+# Name,   Type, SubType, Offset,   Size, Flags
+nvs,      data, nvs,     0x9000,   20K,
+otadata,  data, ota,     0xe000,   8K,
+ota_0,    app,  ota_0,   0x10000,  2048K,
+ota_1,    app,  ota_1,   0x210000, 2048K,
+uf2,      app,  factory, 0x410000, 256K,
+ffat,     data, fat,     0x450000, 3776K,
