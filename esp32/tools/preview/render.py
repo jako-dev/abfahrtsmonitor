@@ -47,6 +47,16 @@ README_SCENES = {
     "bvg_platform_red",
     "bvg_platform_green",
     "bvg_compact_custom",
+    "vrr",
+    "bogestra",
+    "schwebebahn",
+    "kvb",
+    "mvg",
+    "hochbahn",
+    "vgf",
+    "db",
+    "sbahn_berlin",
+    "london",
 }
 
 

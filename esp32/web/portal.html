@@ -210,7 +210,7 @@
             <ul class="wifi-list" id="wifi-list"></ul>
             <form id="wifi-form" onsubmit="saveWifi(event)">
                 <label for="ssid">SSID (Netzwerkname)</label>
-                <input type="text" id="ssid" name="ssid" required maxlength="32" placeholder="Netzwerkname" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next">
+                <input type="text" id="ssid" name="ssid" required maxlength="32" placeholder="Netzwerkname" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" onkeydown="ssidEnter(event)">
                 <label for="password">Passwort</label>
                 <input type="password" id="password" name="password" maxlength="64" placeholder="WLAN-Passwort" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
                 <div id="admin-password-row" class="hidden">
@@ -218,7 +218,7 @@
                     <input type="password" id="admin-password" minlength="8" maxlength="64" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Sch&uuml;tzt diese Seite">
                     <p class="hint">Damit meldest du dich sp&auml;ter an dieser Seite an (Benutzername: admin). Ohne Passwort k&ouml;nnte jeder in deinem WLAN das Ger&auml;t umstellen.</p>
                 </div>
-                <label class="check-row"><input type="checkbox" onchange="showPasswords(this.checked)"><span>Passw&ouml;rter anzeigen</span></label>
+                <label class="check-row"><input type="checkbox" autocomplete="off" onchange="showPasswords(this.checked)"><span>Passw&ouml;rter anzeigen</span></label>
                 <button type="submit">Verbinden &amp; Neustart</button>
             </form>
             <div id="wifi-msg"></div>
@@ -277,7 +277,7 @@
                 <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)">
                 <span id="brightness-val">80</span>
             </div>
-            <p class="hint">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: 3, im Design „BVG-Bahnsteig“ 2.</p>
+            <p class="hint">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: je nach Design 2 bis 4.</p>
             <div id="display-msg" role="status"></div>
         </div>
 
@@ -289,9 +289,27 @@
             <p class="provider-credit hidden"></p>
             <label for="display-style">Darstellung</label>
             <select id="display-style" class="select" onchange="saveDesign('style', this.value)">
-                <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
-                <option value="bvg_platform">BVG-Bahnsteig: 2 Zeilen</option>
-                <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
+                <optgroup label="Berlin">
+                    <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
+                    <option value="bvg_platform">BVG-Bahnsteig: 2 Zeilen</option>
+                    <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
+                    <option value="sbahn_berlin">S-Bahn Berlin: 2 Züge</option>
+                </optgroup>
+                <optgroup label="Rhein-Ruhr und Köln">
+                    <option value="vrr">Rhein-Ruhr (VRR): 4 Zeilen</option>
+                    <option value="bogestra">Bochum: 3 Zeilen mit Datum</option>
+                    <option value="schwebebahn">Schwebebahn: 2 Zeilen, Uhr</option>
+                    <option value="kvb">Köln: 3 Zeilen</option>
+                </optgroup>
+                <optgroup label="Weitere Städte">
+                    <option value="mvg">München U-Bahn: 2 Zeilen</option>
+                    <option value="hochbahn">Hamburg U-Bahn: 2 Züge</option>
+                    <option value="vgf">Frankfurt U-Bahn: 2 Zeilen</option>
+                    <option value="london">London: 3 Zeilen, Uhr</option>
+                </optgroup>
+                <optgroup label="Fernbahnhof">
+                    <option value="db">Deutsche Bahn: 2 Züge</option>
+                </optgroup>
             </select>
             <div id="theme-row">
                 <label for="display-theme">LED-Farbe</label>
@@ -308,7 +326,7 @@
                     <span>Eigene Farbe wählen</span>
                 </label>
             </div>
-            <p id="theme-note" class="hint hidden">Die LED-Farbe gilt für die beiden einfarbigen Designs. „LED-Matrix“ zeigt jede Linie in ihrer eigenen Farbe.</p>
+            <p id="theme-note" class="hint hidden">Die LED-Farbe lässt sich bei „BVG-Bahnsteig“ und „BVG kompakt“ wählen. Die anderen Designs haben feste Farben.</p>
             <label class="check-row">
                 <input type="checkbox" id="blink-arriving" onchange="saveDesign('blink_arriving', this.checked ? '1' : '0')">
                 <span>Zeile blinkt, wenn die Bahn sofort abfährt</span>
@@ -350,19 +368,19 @@
         <div class="card">
             <h2>Nachtmodus</h2>
             <label class="check-row">
-                <input type="checkbox" id="sleep-enabled" onchange="saveSleepSettings()">
+                <input type="checkbox" id="sleep-enabled" disabled onchange="saveSleepSettings()">
                 <span>Nachtmodus aktiviert</span>
             </label>
             <div id="sleep-times">
                 <div>
                     <label for="sleep-start">Von</label>
-                    <select id="sleep-start" class="select" onchange="saveSleepSettings()">
+                    <select id="sleep-start" class="select" disabled onchange="saveSleepSettings()">
                     </select>
                 </div>
                 <span>—</span>
                 <div>
                     <label for="sleep-end">Bis</label>
-                    <select id="sleep-end" class="select" onchange="saveSleepSettings()">
+                    <select id="sleep-end" class="select" disabled onchange="saveSleepSettings()">
                     </select>
                 </div>
             </div>
@@ -569,13 +587,30 @@
         if (pollsRunning === 0) await fetch('/api/job').catch(() => {});
     }
 
-    // The rows of both lists act as buttons: Enter and Space press them.
+    // The rows of both lists act as buttons: Enter and Space press them. The
+    // press happens when the key is released. A Wi-Fi row moves the focus to
+    // the password field, and a key still held down would repeat into that
+    // field: Enter would send the form with an empty password.
+    let pressedRow = null;
     document.addEventListener('keydown', e => {
         if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"]')) {
             e.preventDefault();
-            e.target.click();
+            if (!e.repeat) pressedRow = e.target;
         }
     });
+    document.addEventListener('keyup', e => {
+        if ((e.key === 'Enter' || e.key === ' ') && pressedRow === e.target) e.target.click();
+        pressedRow = null;
+    });
+
+    // Enter in the network name goes on to the password (the on-screen
+    // keyboard labels the key "next") instead of sending the form without one.
+    function ssidEnter(e) {
+        if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            document.getElementById('password').focus();
+        }
+    }
 
     function showPasswords(on) {
         for (const id of ['password', 'admin-password']) document.getElementById(id).type = on ? 'text' : 'password';
@@ -945,10 +980,12 @@
     }
 
     // ===== Design =====
-    // The colour only applies to the one-colour designs, and the colour
-    // picker only to "Eigene Farbe".
+    // The colour only applies to the two one-colour BVG designs (every other
+    // design has the colours of its original), and the colour picker only to
+    // "Eigene Farbe".
+    const THEMED_STYLES = ['bvg_platform', 'bvg_compact'];
     function updateDesignControls() {
-        const oneColour = document.getElementById('display-style').value !== 'led_matrix';
+        const oneColour = THEMED_STYLES.includes(document.getElementById('display-style').value);
         document.getElementById('theme-row').classList.toggle('hidden', !oneColour);
         document.getElementById('theme-note').classList.toggle('hidden', oneColour);
         const custom = document.getElementById('display-theme').value === 'custom';
@@ -1232,6 +1269,12 @@
             fill('sleep-enabled', el => el.checked = !!data.sleep_enabled);
             if (data.sleep_start !== undefined) fill('sleep-start', el => el.value = data.sleep_start);
             if (data.sleep_end !== undefined) fill('sleep-end', el => el.value = data.sleep_end);
+            // One night mode request carries all three values. Until the
+            // device's values are in the controls, using one of them would
+            // send the page's defaults for the other two, so they stay locked.
+            for (const id of ['sleep-enabled', 'sleep-start', 'sleep-end']) {
+                document.getElementById(id).disabled = false;
+            }
             // Transport filters
             document.querySelectorAll('.filter-toggle[data-filter]').forEach(label => {
                 const key = 'filter_' + label.dataset.filter;

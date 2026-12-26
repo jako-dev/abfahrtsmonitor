@@ -427,12 +427,13 @@ printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
 ### What it does
 
 - Shows the next departures on a **128×32 pixel** matrix (2× 64×32 panels):
-  line, destination, minutes until departure. Two or three rows are visible,
-  depending on the design; with scrolling switched on the display steps
-  through all departures on the board (up to 30)
-- **Three designs** to choose from: one with the line badge in the line's
-  colour, two in one LED colour like the displays on a platform (see
-  [Display designs](#display-designs))
+  line, destination, minutes until departure. Two to four departures are
+  visible, depending on the design; with scrolling switched on the display
+  steps through all departures on the board (up to 30)
+- **Thirteen designs** to choose from: one with the line badge in the line's
+  colour, two in one LED colour like the displays on a Berlin platform, and
+  ten modelled on the departure displays of other networks, from Rhine-Ruhr
+  and Hamburg to München and London (see [Display designs](#display-designs))
 - Up to **five stations**, merged into one list sorted by departure time, each
   with its own walk time
 - Data from **BVG, VBB or Transitous**. BVG and VBB cover Berlin and
@@ -471,7 +472,8 @@ panel is showing right now, refreshed every 1.5 seconds.
 | `bvg_platform` | A platform display in one colour: two rows, line and minutes twice as large, destination in upper and lower case on one or two lines | ![BVG platform design](docs/images/display/bvg_platform.png) |
 | `bvg_compact` | The platform look with three rows of normal-sized text | ![BVG compact design](docs/images/display/bvg_compact.png) |
 
-The two one-colour designs take their LED colour from a theme:
+The two one-colour designs `bvg_platform` and `bvg_compact` take their LED
+colour from a theme:
 
 | Theme | Colour | |
 |-------|--------|---|
@@ -489,14 +491,81 @@ cancelled trip `fällt aus`. Optionally the row of a vehicle that is leaving
 The designs `led_matrix` and `bvg_platform`, the themes `bvg`, `bvg_white` and
 `amber` and the blinking are named as in the
 [Home Assistant BVG display card](https://github.com/jako-dev/homeassistant-bvg-display),
-so both can be set up to look alike. `bvg_compact` and the themes `red`,
+so both can be set up to look alike. `bvg_compact`, the
+[designs of other networks](#designs-of-other-networks) and the themes `red`,
 `green` and `custom` exist on the device only. The card's `led_color` replaces
 the colour of whatever theme is set; on the device the colour picker belongs
 to the theme `custom`.
 
-Destinations that do not fit are shortened and end in a dot. The one-colour
-designs first drop a leading `S`, `U`, `S+U` or `U+S` from a destination that
-does not fit; if that is not enough, `bvg_platform` puts it on two lines.
+Destinations that do not fit are shortened and end in a dot. Every design
+but `led_matrix` first drops a leading `S`, `U`, `S+U` or `U+S` from a
+destination that does not fit; if that is not enough, `bvg_platform` puts it
+on two lines. `db`, `sbahn_berlin` and `hochbahn` drop it as soon as the
+destination does not fit in their large or bold letters.
+
+#### Designs of other networks
+
+Ten more designs follow the departure displays of other networks. Each was
+drawn from photographs of the original: what stands where, how the minutes
+are written, which colours it has. They have the colours of their original,
+so the theme does not apply to them.
+
+| Design | Modelled on | |
+|--------|-------------|---|
+| `vrr` | The amber displays of Rhine-Ruhr (Düsseldorf, Essen, Dortmund): four rows, `sofort` and `6 Min` with the units in one column | ![Rhine-Ruhr design](docs/images/display/vrr.png) |
+| `bogestra` | Bochum and Gelsenkirchen: weekday, date and clock above a thin line, three rows with `in  3 Min` | ![Bochum design](docs/images/display/bogestra.png) |
+| `schwebebahn` | The Wuppertal suspension railway, displays of 2026: two rows with `3 min`, a line down the panel and a big clock whose colon blinks | ![Wuppertal design](docs/images/display/schwebebahn.png) |
+| `kvb` | Köln, the screens of 2021: three rows, white on dark blue and black in turn, the line in a light box. The row of a tram that is leaving is turned round, dark on light, with `Sofort` | ![Köln design](docs/images/display/kvb.png) |
+| `mvg` | München U-Bahn: white on blue, `Min.` above a rule, two rows (the original has three) with the minutes as bare numbers (`0` for a train that is leaving), the line in a box of its München colour | ![München design](docs/images/display/mvg.png) |
+| `hochbahn` | Hamburg U-Bahn, the red and green LED displays of 1996: one train with its destination in bold capitals and `in 5 Minuten` or `fährt sofort`; the train after it between the two green rules. A destination that the bold letters would cut is written in thin ones if they fit it whole | ![Hamburg design](docs/images/display/hochbahn.png) |
+| `vgf` | Frankfurt U-Bahn: yellow capitals under `NÄCHSTE ABFAHRT ... MIN`, two rows, the minutes as bare numbers | ![Frankfurt design](docs/images/display/vgf.png) |
+| `db` | Deutsche Bahn: white on blue and clock times instead of minutes. The next train with its destination in big letters; if it is late, the new time stands beside the planned one in a white box. The bottom line, in a paler white, is the train after it with the time it is now expected at | ![Deutsche Bahn design](docs/images/display/db.png) |
+| `sbahn_berlin` | S-Bahn Berlin: white on blue, the next train with a big number of minutes and its line in a rounded box of the line's colour, the train after it small underneath | ![S-Bahn Berlin design](docs/images/display/sbahn_berlin.png) |
+| `london` | London Underground: amber, three trains, each with its number in the order they come, `1 min` and `5 mins`, a bold clock underneath | ![London design](docs/images/display/london.png) |
+
+What a 128×32 matrix or the departure data cannot give is left out or
+replaced:
+
+- The originals name stops on the way, the length of a train or its
+  platform. The departure data has none of these. Where Hamburg's display
+  lists the stops on the way, this design shows the train after the first.
+- London's clock counts seconds on the original. Here it shows hours and
+  minutes: the picture stands still for a second or two whenever the device
+  asks for new departures.
+- A vehicle that is leaving is written as on the original where a photograph
+  shows it: `sofort` (`vrr`), `Sofort` (`kvb`), `fährt sofort` (`hochbahn`),
+  or no time at all (`sbahn_berlin`, `london`). No photograph shows it for
+  `bogestra`, `schwebebahn`, `mvg` and `vgf`: the first two write `sofort`
+  like their neighbours, the other two `0`, because their column holds bare
+  numbers. `db` keeps showing the clock time. With blinking switched on the
+  row blinks; in `hochbahn` only the words `fährt sofort` of the first train
+  do.
+- A cancelled trip shows `fällt aus`, in `london` `Cancelled`.
+- `schwebebahn` and `london` show no line on the original, because only one
+  line stops there. They leave the line out when every departure on the board
+  is of the same line, and show it otherwise.
+- With scrolling switched on, `london` numbers each train by its place among
+  all departures, so the top row is not always number 1. In `hochbahn`, `db`
+  and `sbahn_berlin` the train shown large is then the one at the top of the
+  scrolling window, not always the next to leave.
+- The date of `bogestra` has a four-digit year, as on the original, where
+  that fits beside any clock time. Otherwise the year is written with two
+  digits, and a long weekday is shortened (`Do, 31.12.26`).
+- `vgf` writes everything in capitals, `hochbahn` only the destination of the first train; both write `SS` for `ß` there.
+- Without the time from the internet the device fetches no departures, and
+  every design shows `Warte auf Daten...`, also those with a clock.
+- The line colours of `mvg` are München's for U1 to U8, and every other line
+  there has the colour of its kind of vehicle. Those of `sbahn_berlin` are
+  Berlin's. Both write the line in white as their originals do, and in black
+  only on a colour as light as the yellow of Berlin's U4.
+- `mvg`, `db` and `sbahn_berlin` light every LED of the panel in a dim blue,
+  and `kvb` has light boxes, blue rows and a whole light row while a tram is
+  leaving. Estimated from the pictures, not measured, their LEDs take 0.8 to
+  1.3 A at full brightness: about as much as `led_matrix` or a little more,
+  and more than most designs on a dark panel. The reference power supply
+  covers that with room to spare.
+- Status texts ("Warte auf Daten...") stand on a dark panel in the design's
+  text colour.
 
 The pictures above are drawn by the firmware's own code, compiled for the
 computer: `python3 esp32/tools/preview/render.py` refreshes them, and with an
@@ -589,10 +658,10 @@ phone, two on a tablet or a phone held sideways, three on a desktop.
 |---------|---------|
 | Stations | Up to 5; search by name, walk time 0–30 min per station |
 | Data source | BVG, VBB or Transitous. After a change the saved stations are looked up in the new source |
-| Number of departures | 3, 6, 9, 12 or 15 per station |
-| Scrolling | On/off (off by default, showing the next two or three depending on the design), step time 1.5–8 s |
-| Design | `led_matrix`, `bvg_platform` or `bvg_compact`, with live preview (see [Display designs](#display-designs)) |
-| LED colour | For the one-colour designs: BVG yellow, white, amber, red, green or a colour of your own |
+| Number of departures | 3, 6, 9, 12 or 15 per station. With a single station, the four rows of `vrr` need 6 or more |
+| Scrolling | On/off (off by default, showing the next two to four depending on the design), step time 1.5–8 s |
+| Design | One of thirteen, with live preview (see [Display designs](#display-designs)) |
+| LED colour | For the designs `bvg_platform` and `bvg_compact`: BVG yellow, white, amber, red, green or a colour of your own |
 | Blinking | Optional: the row of a vehicle that is leaving blinks |
 | Brightness | 5–230 (capped so two panels stay below 5 A, see `MAX_BRIGHTNESS` in `config.h`) |
 | Transport filters | Per type, same set as the web app |
@@ -810,11 +879,11 @@ ESPAsyncWebServer and AsyncTCP, declared in `esp32/platformio.ini`.
 | Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
 | No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold BOOT for five seconds to reset it |
 | Upload fails when flashing | Hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini` |
-| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; the two one-colour designs show lower case and umlauts. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
+| Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; `kvb` and `mvg` draw the line's name in that font too. Every other design shows lower case and umlauts, except that `vgf`, and `hochbahn` for the first train's destination, use capitals as on their originals. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
 | Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
 | A station is marked *Andere Datenquelle* | It was saved with another data source and is not shown. Click *Stationen übertragen*, or search for it again |
 | A station is marked *Kennung veraltet* | Transitous renamed the dataset the station's ID came from. The display keeps working by the station's position; *Stationen übertragen* fetches the new ID |
-| No delays shown | Only the `led_matrix` design marks a delay (red minutes when more than two minutes late); the one-colour designs show the real-time minutes without a mark. On Transitous the feed for that operator may carry no real time: in Berlin, use BVG or VBB |
+| No delays shown | Two designs mark a delay: `led_matrix` (red minutes when more than two minutes late) and `db` (the next train only: the new time in a white box from one minute late). The others show the real-time minutes without a mark. On Transitous the feed for that operator may carry no real time: in Berlin, use BVG or VBB |
 | Departures stopped after an update or a source change | The serial monitor shows the HTTP status or the TLS error of each request |
 | Update check finds a release but cannot install it | The release has no `abfahrtsmonitor.bin` asset |
 
@@ -863,10 +932,13 @@ port 80 to the internet.
 
 - **The hardware display is made for Berlin first.** With Transitous it
   shows stops across Europe, but its time zone is fixed to German local time
-  (this only affects the night mode), and the line colours of the
-  `led_matrix` design are Berlin's: a line called U2 or S1 is drawn in
-  Berlin's colour for that name wherever it runs, every other line in the
-  colour of its transport type. The one-colour designs have no line colours.
+  (this affects the night mode, and the clocks and clock times of the
+  designs that show them: `london` shows German time too), and the line
+  colours of the `led_matrix` design are Berlin's: a line called U2 or S1 is
+  drawn in Berlin's colour for that name wherever it runs, every other line
+  in the colour of its transport type. The same goes for `sbahn_berlin`.
+  `mvg` knows München's colours for U1 to U8 and gives every other line the
+  colour of its transport type. The other designs have no line colours.
 - **Everything depends on free third-party services** with no availability
   guarantee and with usage conditions (see [Data sources](#data-sources)).
   Running this beyond personal use means talking to those projects or hosting
