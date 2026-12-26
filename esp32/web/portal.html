@@ -208,7 +208,7 @@
                 <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)" style="flex:1;accent-color:#ffcc00;">
                 <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: 3, im Design „BVG-Bahnsteig“ 2.</p>
+            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: je nach Design 2 bis 4.</p>
             <div id="display-msg"></div>
         </div>
 
@@ -220,9 +220,27 @@
             <p class="provider-credit hidden"></p>
             <label for="display-style">Darstellung</label>
             <select id="display-style" class="select" onchange="saveDesign('style', this.value)">
-                <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
-                <option value="bvg_platform">BVG-Bahnsteig: 2 Zeilen</option>
-                <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
+                <optgroup label="Berlin">
+                    <option value="led_matrix">LED-Matrix: bunt, 3 Zeilen</option>
+                    <option value="bvg_platform">BVG-Bahnsteig: 2 Zeilen</option>
+                    <option value="bvg_compact">BVG kompakt: 3 Zeilen</option>
+                    <option value="sbahn_berlin">S-Bahn Berlin: 2 Züge</option>
+                </optgroup>
+                <optgroup label="Rhein-Ruhr und Köln">
+                    <option value="vrr">Rhein-Ruhr (VRR): 4 Zeilen</option>
+                    <option value="bogestra">Bochum: 3 Zeilen mit Datum</option>
+                    <option value="schwebebahn">Schwebebahn: 2 Zeilen, Uhr</option>
+                    <option value="kvb">Köln: 3 Zeilen</option>
+                </optgroup>
+                <optgroup label="Weitere Städte">
+                    <option value="mvg">München U-Bahn: 2 Zeilen</option>
+                    <option value="hochbahn">Hamburg U-Bahn: 2 Züge</option>
+                    <option value="vgf">Frankfurt U-Bahn: 2 Zeilen</option>
+                    <option value="london">London: 3 Zeilen, Uhr</option>
+                </optgroup>
+                <optgroup label="Fernbahnhof">
+                    <option value="db">Deutsche Bahn: 2 Züge</option>
+                </optgroup>
             </select>
             <div id="theme-row">
                 <label for="display-theme">LED-Farbe</label>
@@ -239,7 +257,7 @@
                     <span>Eigene Farbe wählen</span>
                 </label>
             </div>
-            <p id="theme-note" class="hint hidden">Die LED-Farbe gilt für die beiden einfarbigen Designs. „LED-Matrix“ zeigt jede Linie in ihrer eigenen Farbe.</p>
+            <p id="theme-note" class="hint hidden">Die LED-Farbe lässt sich bei „BVG-Bahnsteig“ und „BVG kompakt“ wählen. Die anderen Designs haben feste Farben.</p>
             <label class="check-row">
                 <input type="checkbox" id="blink-arriving" onchange="saveDesign('blink_arriving', this.checked ? '1' : '0')">
                 <span>Zeile blinkt, wenn die Bahn sofort abfährt</span>
@@ -864,10 +882,12 @@
     }
 
     // ===== Design =====
-    // The colour only applies to the one-colour designs, and the colour
-    // picker only to "Eigene Farbe".
+    // The colour only applies to the two one-colour BVG designs (every other
+    // design has the colours of its original), and the colour picker only to
+    // "Eigene Farbe".
+    const THEMED_STYLES = ['bvg_platform', 'bvg_compact'];
     function updateDesignControls() {
-        const oneColour = document.getElementById('display-style').value !== 'led_matrix';
+        const oneColour = THEMED_STYLES.includes(document.getElementById('display-style').value);
         document.getElementById('theme-row').classList.toggle('hidden', !oneColour);
         document.getElementById('theme-note').classList.toggle('hidden', oneColour);
         const custom = document.getElementById('display-theme').value === 'custom';

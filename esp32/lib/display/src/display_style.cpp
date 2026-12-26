@@ -6,7 +6,10 @@ namespace display {
 
 namespace {
 
-const char* const kStyleIds[kStyleCount] = {"led_matrix", "bvg_platform", "bvg_compact"};
+const char* const kStyleIds[kStyleCount] = {
+    "led_matrix", "bvg_platform", "bvg_compact", "vrr", "bogestra", "schwebebahn", "kvb",
+    "mvg",        "hochbahn",     "vgf",         "db",  "sbahn_berlin", "london",
+};
 const char* const kThemeIds[kThemeCount] = {"bvg",   "bvg_white", "amber",
                                             "red",   "green",     "custom"};
 
@@ -91,8 +94,50 @@ uint32_t ledColor24(const Settings& settings) {
     }
 }
 
-bool isMonochrome(Style style) { return style != Style::LedMatrix; }
+bool usesTheme(Style style) {
+    return style == Style::BvgPlatform || style == Style::BvgCompact;
+}
 
-int rowsFor(Style style) { return style == Style::BvgPlatform ? 2 : 3; }
+uint32_t textColor24(const Settings& settings) {
+    switch (settings.style) {
+        case Style::BvgPlatform:
+        case Style::BvgCompact:  return ledColor24(settings);
+        case Style::Vrr:
+        case Style::Bogestra:    return 0xFFB000;  // the amber of the Rhine-Ruhr displays
+        case Style::Schwebebahn: return 0xFF8A20;
+        case Style::Hochbahn:    return 0xFF1428;
+        case Style::Vgf:         return 0xF5F02D;
+        case Style::London:      return 0xFF9A1E;
+        case Style::Kvb:
+        case Style::Mvg:
+        case Style::Db:
+        case Style::SbahnBerlin: return 0xFFFFFF;
+        case Style::LedMatrix:
+        default:                 return 0xFFCC00;
+    }
+}
+
+uint32_t backgroundColor24(Style style) {
+    switch (style) {
+        case Style::Mvg:         return 0x000070;
+        case Style::Db:          return 0x001448;
+        case Style::SbahnBerlin: return 0x0A0C6E;
+        default:                 return 0x000000;
+    }
+}
+
+int rowsFor(Style style) {
+    switch (style) {
+        case Style::Vrr:         return 4;
+        case Style::BvgPlatform:
+        case Style::Schwebebahn:
+        case Style::Mvg:
+        case Style::Hochbahn:
+        case Style::Vgf:
+        case Style::Db:
+        case Style::SbahnBerlin: return 2;
+        default:                 return 3;
+    }
+}
 
 }  // namespace display
