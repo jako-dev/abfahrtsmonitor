@@ -148,6 +148,7 @@
         }
         #fw-current, #fw-latest { font-weight: bold; color: #89b4fa; }
         #fw-latest { color: #a6e3a1; }
+        #fw-board { color: #ccc; }
         #fw-update-info { margin-bottom: 12px; padding: 12px; background: #0f3460; border-radius: 8px; }
         #fw-update-info .btn-block { margin-bottom: 0; }
         #fw-notes {
@@ -210,7 +211,7 @@
             <ul class="wifi-list" id="wifi-list"></ul>
             <form id="wifi-form" onsubmit="saveWifi(event)">
                 <label for="ssid">SSID (Netzwerkname)</label>
-                <input type="text" id="ssid" name="ssid" required maxlength="32" placeholder="Netzwerkname" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" onkeydown="ssidEnter(event)">
+                <input type="text" id="ssid" name="ssid" required maxlength="32" placeholder="Netzwerkname" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" onkeydown="ssidEnter(event)" onkeyup="ssidEnter(event)" onblur="ssidEnterDown = false">
                 <label for="password">Passwort</label>
                 <input type="password" id="password" name="password" maxlength="64" placeholder="WLAN-Passwort" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
                 <div id="admin-password-row" class="hidden">
@@ -427,7 +428,7 @@
             </div>
             <hr>
             <button class="btn-danger btn-block" onclick="doFactoryReset()">Werksreset</button>
-            <p class="hint">Löscht alle Einstellungen. Alternativ: BOOT-Taste 5 Sekunden halten.</p>
+            <p class="hint">Löscht alle Einstellungen. Alternativ: Taste <span id="reset-button-name">BOOT</span> am Gerät 5 Sekunden halten.</p>
             <div id="reset-msg"></div>
         </div>
 
@@ -437,6 +438,10 @@
             <div class="kv">
                 <span>Aktuelle Version:</span>
                 <span id="fw-current">...</span>
+            </div>
+            <div class="kv">
+                <span>Board:</span>
+                <span id="fw-board">...</span>
             </div>
             <button class="btn-block" onclick="checkFirmwareUpdate()">Nach Updates suchen</button>
             <div id="fw-status"></div>
@@ -449,7 +454,7 @@
                 <button class="btn-block btn-ok" id="fw-install-btn" onclick="installFirmwareUpdate()">Update installieren</button>
             </div>
             <hr>
-            <label for="fw-file">Oder manuell eine .bin-Datei hochladen:</label>
+            <label for="fw-file">Oder manuell eine .bin-Datei hochladen<span id="fw-file-hint"></span>:</label>
             <input type="file" id="fw-file" accept=".bin">
             <div id="fw-sig-row" class="hidden">
                 <label for="fw-sig">Dieses Ger&auml;t nimmt nur signierte Firmware an. Zugeh&ouml;rige .sig-Datei:</label>
@@ -489,6 +494,10 @@
                 text.textContent = 'Nicht verbunden — bitte WLAN einrichten';
             }
             renderStations();
+            // Which button resets the device depends on the board.
+            if (statusData.reset_button) {
+                document.getElementById('reset-button-name').textContent = statusData.reset_button;
+            }
             // Update info panel
             if (statusData.uptime_seconds !== undefined) {
                 const h = Math.floor(statusData.uptime_seconds / 3600);
@@ -599,15 +608,24 @@
         }
     });
     document.addEventListener('keyup', e => {
-        if ((e.key === 'Enter' || e.key === ' ') && pressedRow === e.target) e.target.click();
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (pressedRow === e.target) e.target.click();
         pressedRow = null;
     });
 
     // Enter in the network name goes on to the password (the on-screen
-    // keyboard labels the key "next") instead of sending the form without one.
+    // keyboard labels the key "next") instead of sending the form without
+    // one. On release as well: moved on key down, a held Enter would repeat
+    // into the password field and send the form from there.
+    let ssidEnterDown = false;
     function ssidEnter(e) {
-        if (e.key === 'Enter' && !e.isComposing) {
+        if (e.key !== 'Enter') return;
+        if (e.type === 'keydown') {
+            if (e.isComposing) return;
             e.preventDefault();
+            ssidEnterDown = true;
+        } else if (ssidEnterDown) {
+            ssidEnterDown = false;
             document.getElementById('password').focus();
         }
     }
@@ -1434,13 +1452,22 @@
     loadPreview();
     setInterval(loadPreview, 1500);
 
+    // The release file that fits this device's board, e.g.
+    // "abfahrtsmonitor-esp32dev.bin". The device refuses every other one.
+    let fwFileName = '';
     async function loadFirmwareVersion() {
         try {
             const r = await fetch('/api/firmware/version');
             const data = await r.json();
             document.getElementById('fw-current').textContent = 'v' + data.version;
+            document.getElementById('fw-board').textContent = data.board_name || data.board || 'Unbekannt';
+            fwFileName = data.file || '';
+            if (fwFileName) {
+                document.getElementById('fw-file-hint').textContent = ' (f\u00fcr dieses Board: ' + fwFileName + ')';
+            }
         } catch(e) {
             document.getElementById('fw-current').textContent = 'Unbekannt';
+            document.getElementById('fw-board').textContent = 'Unbekannt';
         }
     }
 
@@ -1459,11 +1486,14 @@
         checksum_mismatch: 'Die Pr\u00fcfsumme stimmt nicht. Die Firmware wurde nicht installiert.',
         download_interrupted: 'Der Download wurde unterbrochen. Die bisherige Firmware l\u00e4uft weiter.',
         not_firmware: 'Die Datei ist keine Firmware f\u00fcr dieses Ger\u00e4t.',
+        wrong_board: 'Diese Firmware ist f\u00fcr ein anderes Board gebaut. Sie wurde nicht installiert.',
         flash_failed: 'Die Firmware konnte nicht gespeichert werden.',
         no_file: 'Es wurde keine Datei \u00fcbertragen.'
     };
     function fwErrorText(code) {
-        return FW_ERRORS[code] || 'Unbekannter Fehler.';
+        let text = FW_ERRORS[code] || 'Unbekannter Fehler.';
+        if (code === 'wrong_board' && fwFileName) text += ' Dieses Ger\u00e4t braucht ' + fwFileName + '.';
+        return text;
     }
     function fwMessage(el, kind, text) {
         el.innerHTML = '';

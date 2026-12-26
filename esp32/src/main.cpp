@@ -2,7 +2,8 @@
  * BVG Departure Display - ESP32 Firmware
  * 
  * Features:
- * - HUB75 LED Matrix (128x32) via DMA
+ * - HUB75 LED Matrix (128x32) on an ESP32 DevKit or an Adafruit
+ *   MatrixPortal S3 (src/board.h)
  * - WiFi captive portal for initial setup
  * - Web interface for station configuration
  * - Real-time departure data from BVG, VBB or Transitous (see lib/transit)
@@ -16,7 +17,6 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
-#include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
 #include <Update.h>
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
@@ -30,17 +30,39 @@
 
 #include "config.h"
 #include "core_http.h"
+#include "core_image.h"
 #include "core_manifest.h"
 #include "core_time.h"
 #include "core_version.h"
 #include "display.h"
 #include "fw_verify.h"
+#include "panel.h"
 #include "update_key.h"
 #include "transit.h"
 #include "web_portal.h"
 
+// ===== Which board this is =====
+// Every image of this firmware names the board it was built for at a fixed
+// place near its start, and a device installs an image only if that name is
+// its own (lib/core/src/core_image.h). ESP-IDF's linker script keeps the
+// section ".rodata_custom_desc" directly behind the application description
+// for exactly this kind of thing. The release workflow checks every image it
+// builds for the marker (tools/check_image_board.py).
+extern "C" {
+extern const core::BoardMarker abfahrtsmonitorBoardMarker;
+__attribute__((section(".rodata_custom_desc"), used))
+const core::BoardMarker abfahrtsmonitorBoardMarker = {CORE_BOARD_MARKER_MAGIC, BOARD_ID};
+}
+
+// The board ID, read from the marker rather than from the macro: the device
+// then tells images apart by the very bytes an image is judged by, and the
+// marker cannot be dropped from the image as unused.
+static const char* boardId() {
+    const core::BoardMarker* volatile marker = &abfahrtsmonitorBoardMarker;
+    return marker->board;
+}
+
 // ===== Globals =====
-MatrixPanel_I2S_DMA* matrix = nullptr;
 AsyncWebServer server(80);
 DNSServer dnsServer;
 Preferences prefs;
@@ -193,8 +215,8 @@ String authPassword = "";
 unsigned long lastSuccessfulFetch = 0;  // millis() of last successful API response
 #define STALE_DATA_THRESHOLD 300000     // 5 minutes in ms
 
-// Factory reset button
-#define RESET_BUTTON_PIN 0  // BOOT button on most ESP32 dev boards
+// Factory reset button: which one is the board's business (RESET_BUTTON_PIN
+// and RESET_BUTTON_NAME in board.h)
 #define RESET_HOLD_TIME 5000  // Hold 5 seconds to factory reset
 
 // ===== Deferred work =====
@@ -246,15 +268,35 @@ volatile int fwProgress = 0;                 // percent
 const char* volatile fwError = "";           // machine-readable reason
 
 // Manual upload (/api/firmware/upload)
-bool uploadActive = false;                   // an upload request is in progress
+// One upload at a time. The server handles several connections at once, so
+// everything below belongs to one request: the one that began the upload.
+// A request that arrives meanwhile is turned away (see the handler).
+AsyncWebServerRequest* uploadOwner = nullptr;  // null: no upload in progress
 const char* uploadError = nullptr;           // set when the upload must be refused
 uint8_t uploadSignature[FW_MAX_SIGNATURE_SIZE];
 size_t uploadSignatureLength = 0;
 mbedtls_sha256_context uploadSha;
+// The beginning of the uploaded image is held back here until it has shown
+// that the image is for this board; only then does anything go to flash.
+core::ImageHead uploadHead;
+bool uploadWriting = false;                  // the image passed and is being written
 
 // Set at the start of each /api/firmware/upload request once checkAuth()
 // passes; both of that endpoint's callbacks consult it (see the handler).
 bool otaUploadAuthorized = false;
+
+// Marks a request whose upload was turned away because another one was
+// under way. A request attribute, so it lasts exactly as long as the request;
+// the server finds attributes by the address of the name, hence one array.
+static const char UPLOAD_TURNED_AWAY[] = "upload-turned-away";
+
+// Gives up the image the upload has been writing, if any. Only ever its own:
+// an online update in loop() goes through the same Update object and must
+// not be aborted from here.
+static void abandonUploadedImage() {
+    if (uploadWriting && Update.isRunning()) Update.abort();
+    uploadWriting = false;
+}
 
 unsigned long lastScrollTime = 0;
 unsigned long lastWifiCheck = 0;
@@ -263,6 +305,9 @@ bool ntpSynced = false;
 
 // ===== Forward Declarations =====
 void setupMatrix();
+static void printFirmwareLine();
+static void printPanelLine();
+void applyBrightness();
 void setupAP();
 void setupWebServer();
 void connectWiFi();
@@ -297,13 +342,14 @@ float formCoordinate(AsyncWebServerRequest* request, const char* name);
 void setup() {
     Serial.begin(115200);
     Serial.println("\n=== Abfahrtsmonitor Starting ===");
+    printFirmwareLine();
 
-    // Factory reset button (BOOT pin)
+    // Factory reset button
     pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
 
     setupMatrix();
     loadSettings();
-    matrix->setBrightness8(brightnessSetting);
+    applyBrightness();
 
     if (wifiSSID.length() > 0) {
         // Try connecting to saved WiFi
@@ -360,16 +406,29 @@ static void loopPass() {
         else ESP.restart();
     }
 
+#if ARDUINO_USB_CDC_ON_BOOT
+    // The serial port of this board is the chip's own USB. Whatever is
+    // printed while no monitor is connected is lost, and that always includes
+    // the first moments after a start: say those lines again once one is.
+    static bool monitorConnected = false;
+    const bool monitorNow = (bool)Serial;
+    if (monitorNow && !monitorConnected) {
+        printFirmwareLine();
+        printPanelLine();
+    }
+    monitorConnected = monitorNow;
+#endif
+
     // A brightness chosen in the portal
     if (brightnessDirty) {
         brightnessDirty = false;
-        matrix->setBrightness8(brightnessSetting);
+        applyBrightness();
     }
 
     // Network work handed over by the (non-blocking) web handlers
     processPendingJob();
 
-    // Check factory reset button (BOOT button held for 5 seconds)
+    // Check factory reset button (held for 5 seconds)
     static unsigned long resetBtnStart = 0;
     if (digitalRead(RESET_BUTTON_PIN) == LOW) {
         if (resetBtnStart == 0) resetBtnStart = millis();
@@ -493,33 +552,38 @@ static void loopPass() {
 }
 
 // ===== Matrix Setup =====
+// Set when everything on the panel has to be written again, not only what
+// changed: see presentFrame().
+static bool panelStale = true;
+
+// Whether the panel driver came up; /api/status reports it too.
+static bool panelStarted = false;
+
+// The first lines of every start: which firmware this is and whether the
+// panel driver runs. On a board whose serial port is the chip's own USB they
+// are said again when a monitor connects (see loopPass()).
+static void printFirmwareLine() {
+    Serial.printf("Firmware %s for %s (%s)\n", FW_VERSION, BOARD_NAME, boardId());
+}
+static void printPanelLine() {
+    if (panelStarted) {
+        Serial.printf("[Panel] %s\n", panel::driverName());
+    } else {
+        Serial.printf("[Panel] %s could not start: %s\n", panel::driverName(), panel::startError());
+    }
+}
+
 void setupMatrix() {
-    HUB75_I2S_CFG mxconfig(PANEL_WIDTH, PANEL_HEIGHT, PANELS_NUMBER);
-    
-    mxconfig.gpio.r1 = R1_PIN;
-    mxconfig.gpio.g1 = G1_PIN;
-    mxconfig.gpio.b1 = B1_PIN;
-    mxconfig.gpio.r2 = R2_PIN;
-    mxconfig.gpio.g2 = G2_PIN;
-    mxconfig.gpio.b2 = B2_PIN;
-    mxconfig.gpio.a = A_PIN;
-    mxconfig.gpio.b = B_PIN;
-    mxconfig.gpio.c = C_PIN;
-    mxconfig.gpio.d = D_PIN;
-    mxconfig.gpio.e = E_PIN;
-    mxconfig.gpio.lat = LAT_PIN;
-    mxconfig.gpio.oe = OE_PIN;
-    mxconfig.gpio.clk = CLK_PIN;
-
-    mxconfig.clkphase = false;
-    mxconfig.driver = HUB75_I2S_CFG::FM6126A;
-
-    matrix = new MatrixPanel_I2S_DMA(mxconfig);
-    matrix->begin();
-    matrix->setBrightness8(80);  // Default, overridden after loadSettings()
-    matrix->clearScreen();
     frameLock = xSemaphoreCreateMutex();
     stateLock = xSemaphoreCreateRecursiveMutex();
+    panelStarted = panel::begin();
+    printPanelLine();
+    panel::setBrightness(80);  // Default, overridden after loadSettings()
+}
+
+// Puts brightnessSetting on the panel.
+void applyBrightness() {
+    if (panel::setBrightness((uint8_t)constrain(brightnessSetting, 0, 255))) panelStale = true;
 }
 
 // ===== WiFi =====
@@ -793,6 +857,14 @@ void setupWebServer() {
             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         // Diagnostics
         doc["firmware"] = FW_VERSION;
+        // Which hardware this is: decides which firmware file fits, and
+        // which button the portal names for the factory reset.
+        doc["board"] = boardId();
+        doc["board_name"] = BOARD_NAME;
+        doc["reset_button"] = RESET_BUTTON_NAME;
+        doc["panel_driver"] = panel::driverName();
+        doc["panel_started"] = panelStarted;
+        if (!panelStarted) doc["panel_error"] = panel::startError();
         doc["time_valid"] = timeIsValid();
         doc["wifi_rssi"] = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
         doc["reset_reason"] = (int)esp_reset_reason();
@@ -1385,18 +1457,23 @@ void setupWebServer() {
         // Response handler (called after upload completes)
         [](AsyncWebServerRequest* request) {
             StateGuard state;
-            bool wasActive = uploadActive;
-            uploadActive = false;
+            if (request != uploadOwner) {
+                // Not the request the upload state belongs to: it carried no
+                // file at all, or it arrived while another upload was under
+                // way and was turned away. Nothing has been checked yet.
+                if (!guardWrite(request)) return;
+                if (request->hasAttribute(UPLOAD_TURNED_AWAY)) {
+                    request->send(409, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
+                } else {
+                    request->send(400, "application/json", "{\"ok\":false,\"error\":\"no_file\"}");
+                }
+                return;
+            }
+            uploadOwner = nullptr;
             // If the request was refused, the upload handler below already
             // answered via guardWrite() — a second response to the same
             // request is unsafe, so just stop here.
-            if (wasActive && !otaUploadAuthorized) return;
-            if (!wasActive) {
-                // No file part at all: nothing has been checked yet.
-                if (!guardWrite(request)) return;
-                request->send(400, "application/json", "{\"ok\":false,\"error\":\"no_file\"}");
-                return;
-            }
+            if (!otaUploadAuthorized) return;
             if (uploadError != nullptr) {
                 request->send(400, "application/json", "{\"ok\":false,\"error\":\"" + String(uploadError) + "\"}");
             } else if (Update.hasError()) {
@@ -1410,18 +1487,30 @@ void setupWebServer() {
         },
         // Upload handler (called for each chunk of each file)
         [](AsyncWebServerRequest* request, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
-            if (!uploadActive) {
+            if (request != uploadOwner) {
+                // A request that arrives while another one's upload is under
+                // way is turned away for good: its files are dropped and its
+                // response says "busy". It must never continue, answer for
+                // or abort an upload that passed someone else's password
+                // check.
+                if (request->hasAttribute(UPLOAD_TURNED_AWAY)) return;
+                if (uploadOwner != nullptr) {
+                    request->setAttribute(UPLOAD_TURNED_AWAY, true);
+                    return;
+                }
                 // First chunk of this request. Checked once per upload,
                 // before a single byte is written to flash.
-                uploadActive = true;
+                uploadOwner = request;
                 uploadError = nullptr;
                 uploadSignatureLength = 0;
+                uploadWriting = false;
                 otaUploadAuthorized = guardWrite(request);
                 // A connection that drops half-way must not leave a
                 // half-written update or a stale "in progress" behind.
-                request->onDisconnect([]() {
-                    uploadActive = false;
-                    if (Update.isRunning()) Update.abort();
+                request->onDisconnect([request]() {
+                    if (request != uploadOwner) return;  // answered: nothing left to clean up
+                    uploadOwner = nullptr;
+                    abandonUploadedImage();
                 });
             }
             if (!otaUploadAuthorized || uploadError != nullptr) return;
@@ -1436,10 +1525,36 @@ void setupWebServer() {
                 return;
             }
 
+            const size_t fileBytes = index + len;  // of the image, up to and including this chunk
             if (index == 0) {
                 Serial.printf("[OTA] Upload start: %s\n", filename.c_str());
-                if (len == 0 || data[0] != 0xE9) {
-                    uploadError = "not_firmware";
+                // A second image in the same request starts over.
+                abandonUploadedImage();
+                uploadHead.reset();
+            }
+            if (!uploadWriting) {
+                // Nothing is written until the beginning of the image has
+                // shown that it is this firmware, built for this board.
+                const size_t taken = uploadHead.feed(data, len);
+                data += taken;
+                len -= taken;
+                if (!uploadHead.complete()) {
+                    if (final) uploadError = "not_firmware";  // too short to be an image
+                    return;
+                }
+                const core::ImageVerdict verdict = core::checkImageHead(
+                    uploadHead.bytes, uploadHead.length, CONFIG_IDF_FIRMWARE_CHIP_ID, boardId());
+                if (verdict != core::IMAGE_OK) {
+                    char imageBoard[sizeof(core::BoardMarker::board)];
+                    core::imageBoardId(uploadHead.bytes, uploadHead.length, imageBoard, sizeof(imageBoard));
+                    Serial.printf("[OTA] Upload refused: %s (image is for board '%s', this is '%s')\n",
+                                  verdict == core::IMAGE_WRONG_BOARD ? "wrong board" : "not a firmware image",
+                                  imageBoard, boardId());
+                    uploadError = verdict == core::IMAGE_WRONG_BOARD ? "wrong_board" : "not_firmware";
+                    return;
+                }
+                if (Update.isRunning()) {
+                    uploadError = "busy";  // an online update is being installed
                     return;
                 }
                 if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
@@ -1447,16 +1562,25 @@ void setupWebServer() {
                     uploadError = "flash_failed";
                     return;
                 }
+                uploadWriting = true;
                 mbedtls_sha256_init(&uploadSha);
                 mbedtls_sha256_starts_ret(&uploadSha, 0);
+                mbedtls_sha256_update_ret(&uploadSha, uploadHead.bytes, uploadHead.length);
+                if (Update.write(uploadHead.bytes, uploadHead.length) != uploadHead.length) {
+                    Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
+                    abandonUploadedImage();
+                    uploadError = "flash_failed";
+                    return;
+                }
             }
-            if (!Update.isRunning()) return;
-            mbedtls_sha256_update_ret(&uploadSha, data, len);
-            if (Update.write(data, len) != len) {
-                Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
-                Update.abort();
-                uploadError = "flash_failed";
-                return;
+            if (len > 0) {
+                mbedtls_sha256_update_ret(&uploadSha, data, len);
+                if (Update.write(data, len) != len) {
+                    Serial.printf("[OTA] Write failed: %s\n", Update.errorString());
+                    abandonUploadedImage();
+                    uploadError = "flash_failed";
+                    return;
+                }
             }
             if (final) {
                 uint8_t digest[32];
@@ -1467,15 +1591,16 @@ void setupWebServer() {
                 if (fwverify::signatureRequired(UPDATE_PUBLIC_KEY_PEM) &&
                     !fwverify::verifyDigest(UPDATE_PUBLIC_KEY_PEM, digest, uploadSignature, uploadSignatureLength)) {
                     Serial.println("[OTA] Upload refused: signature missing or wrong");
-                    Update.abort();
+                    abandonUploadedImage();
                     uploadError = uploadSignatureLength == 0 ? "signature_missing" : "bad_signature";
                     return;
                 }
                 if (Update.end(true)) {
-                    Serial.printf("[OTA] Upload complete: %u bytes\n", (unsigned)(index + len));
+                    Serial.printf("[OTA] Upload complete: %u bytes\n", (unsigned)fileBytes);
                 } else {
                     Serial.printf("[OTA] Upload end failed: %s\n", Update.errorString());
                 }
+                uploadWriting = false;  // either way the update is no longer running
             }
         }
     );
@@ -1484,7 +1609,11 @@ void setupWebServer() {
     server.on("/api/firmware/version", HTTP_GET, [](AsyncWebServerRequest* request) {
         StateGuard state;
         if (!checkAuth(request)) return;
-        request->send(200, "application/json", "{\"version\":\"" + String(FW_VERSION) + "\"}");
+        // The board is part of the answer because it decides which release
+        // file fits this device: abfahrtsmonitor-<board>.bin.
+        request->send(200, "application/json",
+                      "{\"version\":\"" + String(FW_VERSION) + "\",\"board\":\"" + String(boardId()) +
+                      "\",\"board_name\":\"" BOARD_NAME "\",\"file\":\"" FW_ASSET_NAME "\"}");
     });
 
     // Catch-all for captive portal
@@ -1835,9 +1964,17 @@ bool readSmallBody(HTTPClient& http, uint8_t* buffer, size_t capacity, size_t& l
     return expected < 0 || (int)length == expected;
 }
 
+// How large an image may be: the size of the slot an update is written to.
+// It differs between boards, so it is read from the partition table.
+static uint32_t updateSlotSize() {
+    const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+    return slot ? slot->size : 0;
+}
+
 struct FirmwareManifest {
     String version;   // "1.2.3"
     String tag;       // release tag the files belong to, e.g. "v1.2.3"
+    String board;     // the board the image is for, must be this one
     String sha256;    // of the firmware image, hex
     String notes;
     uint32_t size = 0;
@@ -1864,15 +2001,21 @@ const char* fetchManifest(FirmwareManifest& manifest) {
     if (deserializeJson(doc, body, bodyLength)) return "bad_manifest";
     manifest.version = doc["version"] | "";
     manifest.tag = doc["tag"] | "";
+    manifest.board = doc["board"] | "";
     manifest.sha256 = doc["sha256"] | "";
     manifest.notes = doc["notes"] | "";
     manifest.size = doc["size"] | 0;
     if (!core::isValidVersion(manifest.version.c_str()) ||
         !core::isSafeReleaseTag(manifest.tag.c_str()) ||
         !core::isHexDigest(manifest.sha256.c_str(), 32) ||
-        manifest.size == 0 || manifest.size > FW_MAX_IMAGE_SIZE) {
+        manifest.size == 0 || manifest.size > updateSlotSize()) {
         return "bad_manifest";
     }
+    // The manifest is fetched under this board's name, so it should describe
+    // an image for this board. If it does not, the release was put together
+    // wrongly; the image is not even downloaded. (The image itself is
+    // checked again when it arrives, see installLatestFirmware().)
+    if (manifest.board != boardId()) return "wrong_board";
 
     // With a key compiled in, the manifest must be signed. That covers the
     // version (no replaying an old release as "new") and, through the
@@ -1944,11 +2087,15 @@ static const char* installLatestFirmware() {
     int announced = http.getSize();
     if (announced >= 0 && (uint32_t)announced != manifest.size) { http.end(); return "size_mismatch"; }
 
-    if (!Update.begin(manifest.size)) { http.end(); return "flash_failed"; }
-
     fwState = FW_DOWNLOADING;
     showUpdateProgress(0);
     static uint8_t chunk[1024];
+    // The beginning of the image is held back until it has shown that the
+    // image is this firmware, built for this board. Nothing is written
+    // before that.
+    static core::ImageHead head;
+    head.reset();
+    bool writing = false;
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
     mbedtls_sha256_starts_ret(&sha, 0);
@@ -1968,16 +2115,35 @@ static const char* installLatestFirmware() {
         size_t got = stream->readBytes(chunk, want);
         if (got == 0) continue;
         lastData = millis();
-        if (received == 0 && chunk[0] != 0xE9) { error = "not_firmware"; break; }
         mbedtls_sha256_update_ret(&sha, chunk, got);
-        if (Update.write(chunk, got) != got) { error = "flash_failed"; break; }
         received += got;
+
+        const uint8_t* data = chunk;
+        size_t len = got;
+        if (!writing) {
+            const size_t taken = head.feed(data, len);
+            data += taken;
+            len -= taken;
+            if (!head.complete()) continue;
+            const core::ImageVerdict verdict =
+                core::checkImageHead(head.bytes, head.length, CONFIG_IDF_FIRMWARE_CHIP_ID, boardId());
+            if (verdict != core::IMAGE_OK) {
+                error = verdict == core::IMAGE_WRONG_BOARD ? "wrong_board" : "not_firmware";
+                break;
+            }
+            if (!Update.begin(manifest.size)) { error = "flash_failed"; break; }
+            writing = true;
+            if (Update.write(head.bytes, head.length) != head.length) { error = "flash_failed"; break; }
+        }
+        if (len > 0 && Update.write((uint8_t*)data, len) != len) { error = "flash_failed"; break; }
         int percent = (int)((uint64_t)received * 100 / manifest.size);
         if (percent != fwProgress) {
             fwProgress = percent;
             if (percent % 5 == 0) showUpdateProgress(percent);
         }
     }
+    // An image shorter than its own beginning never got as far as the check.
+    if (error == nullptr && !writing) error = "not_firmware";
     http.end();
 
     uint8_t digest[32];
@@ -1991,7 +2157,7 @@ static const char* installLatestFirmware() {
         if (!core::digestEqualsHex(digest, 32, manifest.sha256.c_str())) error = "checksum_mismatch";
     }
     if (error != nullptr) {
-        Update.abort();
+        if (writing) Update.abort();
         return error;
     }
     if (!Update.end(false)) return "flash_failed";
@@ -2364,12 +2530,15 @@ void refreshBoard() {
 // Copies the frame to the panel. Only pixels that differ from what the panel
 // already shows are written: an unchanged picture costs nothing, and the
 // panel is never blanked between two frames, which used to show as flicker.
-// Every PANEL_REFRESH_INTERVAL all pixels are written.
+// Every PANEL_REFRESH_INTERVAL all pixels are written, and so they are when
+// the panel is stale: after a change of brightness on a driver that dims by
+// darkening the colours it is handed.
 void presentFrame() {
     static unsigned long lastFullRefresh = 0;
     const unsigned long nowMs = millis();
-    const bool all = nowMs - lastFullRefresh >= PANEL_REFRESH_INTERVAL;
+    const bool all = panelStale || nowMs - lastFullRefresh >= PANEL_REFRESH_INTERVAL;
     if (all) lastFullRefresh = nowMs;
+    panelStale = false;
 
     const display::Color* next = frame.data();
     const display::Color* current = shownFrame.data();
@@ -2377,14 +2546,18 @@ void presentFrame() {
     for (int y = 0; y < display::kHeight; y++) {
         for (int x = 0; x < display::kWidth; x++) {
             const int i = y * display::kWidth + x;
-            if (next[i] != current[i]) {
-                matrix->drawPixel(x, y, next[i]);
-                changed = true;
-            } else if (all) {
-                matrix->drawPixel(x, y, next[i]);
-            }
+            const bool differs = next[i] != current[i];
+            if (!differs && !all) continue;
+            changed = changed || differs;
+#ifdef PANEL_ROTATE_180
+            // For a display that hangs upside down (build flag, see README).
+            panel::drawPixel(display::kWidth - 1 - x, display::kHeight - 1 - y, next[i]);
+#else
+            panel::drawPixel(x, y, next[i]);
+#endif
         }
     }
+    if (changed || all) panel::show();
     if (!changed) return;
     xSemaphoreTake(frameLock, portMAX_DELAY);
     shownFrame = frame;
