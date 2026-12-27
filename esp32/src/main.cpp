@@ -1366,6 +1366,11 @@ void setupWebServer() {
         display::formatHexColor(displaySettings.customColor, ledColor);
         doc["led_color"] = ledColor;
         doc["blink_arriving"] = displaySettings.blinkArriving;
+        // What there is to choose from, for Home Assistant and scripts.
+        JsonArray styles = doc["styles"].to<JsonArray>();
+        for (int i = 0; i < display::kStyleCount; i++) styles.add(display::styleId((display::Style)i));
+        JsonArray themes = doc["themes"].to<JsonArray>();
+        for (int i = 0; i < display::kThemeCount; i++) themes.add(display::themeId((display::Theme)i));
         doc["auth_enabled"] = authEnabled;
         // Never echo the password back, even to an already-authenticated caller.
         String response;

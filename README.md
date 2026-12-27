@@ -49,6 +49,7 @@ The user interface is in German. Inspired by
   - [Settings](#settings)
   - [Lines and destinations](#lines-and-destinations)
   - [Buttons](#buttons)
+  - [Controlling the display from Home Assistant](#controlling-the-display-from-home-assistant)
   - [Firmware updates](#firmware-updates)
 - [Project structure](#project-structure)
 - [Troubleshooting](#troubleshooting)
@@ -812,6 +813,24 @@ hour. Untick what the display should not show.
 While the reset is held the display counts down; letting go cancels it. In a
 dimmed night, DOWN changes the brightness of the night. While the device
 waits for a departure service it answers a tap a second or two later.
+
+### Controlling the display from Home Assistant
+
+The integration
+[homeassistant-bvg-display](https://github.com/jako-dev/homeassistant-bvg-display)
+(1.13.0 or newer) adds the display as a device: switch it on and off, dim it,
+change the design and the LED colour, switch the night mode, and see the WiFi
+signal. It talks to the display directly, with its address and the device
+password. So a motion sensor can light the display, or leaving home can
+switch it off.
+
+The same goes for scripts, with the user `admin` and the device password:
+
+```bash
+curl -u admin:PASSWORD http://abfahrtsmonitor.local/api/settings          # everything there is to set
+curl -u admin:PASSWORD -d display_on=0 http://abfahrtsmonitor.local/api/settings
+curl -u admin:PASSWORD -d brightness=40 -d style=bvg_platform http://abfahrtsmonitor.local/api/settings
+```
 
 ### Data sources of the display
 
