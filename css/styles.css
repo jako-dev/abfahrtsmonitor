@@ -37,6 +37,15 @@
 
     --gutter: var(--space-5);
 
+    /* --- Device edges ---
+       What the notch, the rounded corners and the home indicator take from
+       each side. Zero everywhere except on a phone or tablet whose screen the
+       page reaches into (viewport-fit=cover in index.html). */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+
     /* --- Motion --- */
     --ease: cubic-bezier(0.2, 0, 0.2, 1);
     --fast: 120ms;
@@ -52,7 +61,7 @@
 
     --text-1: #f2f4f7;      /* primary */
     --text-2: #a8b0bd;      /* secondary */
-    --text-3: #6c7684;      /* muted */
+    --text-3: #848fa0;      /* muted — still 4.5:1 on surface-3 */
 
     --line: #23262d;        /* hairline */
     --line-strong: #333844;
@@ -87,7 +96,7 @@
 
     --text-1: #e8ebf2;
     --text-2: #a6adbd;
-    --text-3: #737b8c;
+    --text-3: #8f99ae;
 
     --line: #2a2f3c;
     --line-strong: #3a4152;
@@ -125,6 +134,12 @@ html, body {
     overflow: hidden;
 }
 
+html {
+    /* A phone turned on its side must not blow the type up on its own. */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
+
 body {
     font-family: var(--font-sans);
     font-size: var(--text-base);
@@ -133,6 +148,10 @@ body {
     color: var(--text-1);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    /* The page itself never scrolls — its lists do. Without this a drag past
+       the end of a list rubber-bands the whole board or reloads it. */
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
 }
 
 #app {
@@ -144,6 +163,9 @@ button, input, select {
     font: inherit;
     color: inherit;
 }
+
+/* A double tap on a control is two taps, not a request to zoom. */
+button, input, select, label, a, [role="button"] { touch-action: manipulation; }
 
 :focus-visible {
     outline: 2px solid var(--accent);
@@ -172,6 +194,10 @@ button, input, select {
     flex-direction: column;
     min-width: 0;
     background: var(--surface-1);
+    /* Header and board share this surface, so keeping clear of the notch and
+       the home indicator is padding here rather than in each of them. */
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    transition: padding-left var(--slow) var(--ease);
 }
 
 .display-header {
@@ -190,6 +216,16 @@ button, input, select {
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
+}
+
+/* Wide enough for one row: the title is what gives way (it ellipsizes), not
+   the switch dropping to a second line once the settings panel is open. */
+@media (min-width: 901px) {
+    .display-header { flex-wrap: nowrap; }
+
+    /* Beside the open panel the board is no longer at the device's left edge:
+       the notch is the panel's to keep clear of. */
+    .settings-panel.open ~ .display { padding-left: 0; }
 }
 
 .station-name {
@@ -230,8 +266,9 @@ button, input, select {
 
 .display-footer {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
-    gap: var(--space-4);
+    gap: 0 var(--space-4);
     padding: var(--space-2) var(--gutter);
     border-top: 1px solid var(--line);
     font-size: var(--text-xs);
@@ -397,17 +434,36 @@ button, input, select {
 
 /* ===== Settings panel ===== */
 .settings-panel {
-    width: 340px;
+    /* The notch side is padding inside the panel (below), so it comes on top
+       of the width rather than out of it. */
+    --panel-width: calc(340px + var(--safe-left));
+    width: var(--panel-width);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
     background: var(--surface-2);
     border-right: 1px solid var(--line);
-    margin-left: -340px;
+    margin-left: calc(-1 * var(--panel-width));
+    padding: var(--safe-top) 0 var(--safe-bottom) var(--safe-left);
+    /* Slid away, the panel would still take keyboard focus and be read out by
+       a screen reader. Hidden once the slide is over, it is neither. */
+    visibility: hidden;
+    transition: margin-left var(--slow) var(--ease), visibility 0s linear var(--slow);
+}
+
+/* Opening, visibility is not part of the transition at all. With a zero
+   delay it would still be one wherever the duration is not zero (the
+   reduced-motion rule sets 0.01ms), the panel would count as hidden for that
+   instant, and the focus that openSettings() moves into it would be refused. */
+.settings-panel.open {
+    margin-left: 0;
+    visibility: visible;
     transition: margin-left var(--slow) var(--ease);
 }
 
-.settings-panel.open { margin-left: 0; }
+/* Dims the board while the panel lies over it (narrow screens only, see the
+   responsive section). A tap on it closes the panel like any tap outside. */
+.settings-backdrop { display: none; }
 
 .settings-header {
     display: flex;
@@ -438,7 +494,7 @@ button, input, select {
     gap: var(--space-2);
 }
 
-.setting-group > label {
+.setting-group > label:not(.toggle-label) {
     font-size: var(--text-xs);
     font-weight: var(--weight-bold);
     text-transform: uppercase;
@@ -472,6 +528,13 @@ select:focus {
     outline: none;
 }
 
+input[type="text"]:focus-visible,
+input[type="number"]:focus-visible,
+select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
 input::placeholder { color: var(--text-3); }
 
 .toggle-label {
@@ -484,6 +547,7 @@ input::placeholder { color: var(--text-3); }
 }
 
 .toggle-label input[type="checkbox"] {
+    flex-shrink: 0;
     width: 15px;
     height: 15px;
     accent-color: var(--accent);
@@ -534,6 +598,7 @@ input::placeholder { color: var(--text-3); }
 
 .search-result-item:last-child { border-bottom: none; }
 .search-result-item:hover { background: var(--surface-3); }
+.search-result-item > :first-child { min-width: 0; overflow-wrap: anywhere; }
 
 .result-products {
     display: flex;
@@ -782,7 +847,7 @@ input.walk-time-input {
 .board-header,
 .departure-row {
     display: grid;
-    grid-template-columns: 64px 1fr 44px 96px;
+    grid-template-columns: 4rem 1fr 4rem 6rem;
     gap: var(--space-3);
     align-items: center;
     padding: 0 var(--gutter);
@@ -820,6 +885,14 @@ input.walk-time-input {
     overflow-y: auto;
 }
 
+/* With nothing in the list, "Lade Abfahrten…" or "Bitte wähle eine Station"
+   is the board: it takes the room and sits in the middle of it. Next to rows
+   that are still on screen (a stale board) it stays a note underneath. */
+#departures-list:empty { flex: 0 0 auto; }
+#departures-list:empty ~ .loading,
+#departures-list:empty ~ .no-station,
+#departures-list:empty ~ .board-message { flex: 1 1 auto; }
+
 .departure-row {
     min-height: 56px;
     border-bottom: 1px solid var(--line);
@@ -848,10 +921,13 @@ input.walk-time-input {
     text-overflow: ellipsis;
 }
 
+/* No ellipsis here: "2 (U1/U3)" cut to "2 (U1/..." names no platform. The
+   column holds it on one line, and anything longer wraps instead. */
 .col-platform {
     font-size: var(--text-sm);
     color: var(--text-3);
     text-align: right;
+    line-height: 1.2;
 }
 
 .col-departure {
@@ -883,8 +959,8 @@ input.walk-time-input {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 44px;
-    height: 26px;
+    min-width: 2.75rem;
+    min-height: 26px;
     padding: 0 var(--space-2);
     border-radius: var(--radius-sm);
     font-size: var(--text-sm);
@@ -1019,7 +1095,7 @@ input.walk-time-input {
 /* Panes are narrower than the full board — drop the platform column. */
 .split-pane .board-header,
 .split-pane .departure-row {
-    grid-template-columns: 60px 1fr 84px;
+    grid-template-columns: 3.75rem 1fr 5.25rem;
     padding: 0 var(--space-4);
 }
 
@@ -1092,6 +1168,11 @@ input.walk-time-input {
     border-color: var(--accent);
     background: var(--accent-soft);
 }
+
+/* Muted text loses too much on the accent wash; one step up keeps it legible. */
+.journey-card.is-selected .journey-meta,
+.journey-card.is-selected .leg-sub,
+.journey-card.is-selected .leg-walk { color: var(--text-2); }
 
 .journey-card-head {
     display: flex;
@@ -1257,6 +1338,7 @@ body[data-line-search="no"] .map-line-search { display: none; }
 }
 
 .map-reload-area:hover { background: var(--surface-3); }
+
 .map-reload-area[disabled] { opacity: 0.6; cursor: default; }
 
 .map-canvas-svg {
@@ -1372,21 +1454,73 @@ body.kiosk-mode .view-switch {
     transition: opacity var(--slow) var(--ease);
 }
 
-body.kiosk-mode:hover .header-right .btn-icon,
-body.kiosk-mode .display-header:hover .btn-icon,
-body.kiosk-mode:hover .view-switch,
-body.kiosk-mode .display-header:hover .view-switch {
+/* The controls come back three ways. A mouse over the page … */
+@media (hover: hover) {
+    body.kiosk-mode:hover .header-right .btn-icon,
+    body.kiosk-mode .display-header:hover .btn-icon,
+    body.kiosk-mode:hover .view-switch,
+    body.kiosk-mode .display-header:hover .view-switch {
+        opacity: 1;
+        pointer-events: auto;
+    }
+}
+
+/* … a finger anywhere on the screen: a touch screen has no hover, so app.js
+   sets .kiosk-reveal for a few seconds after a tap … */
+body.kiosk-mode.kiosk-reveal .header-right .btn-icon,
+body.kiosk-mode.kiosk-reveal .view-switch {
     opacity: 1;
     pointer-events: auto;
+}
+
+/* … and the keyboard: a control that has the focus must be visible. A rule of
+   its own, so a browser without :has() drops only this one. */
+body.kiosk-mode .display-header:has(:focus-visible) .btn-icon,
+body.kiosk-mode .display-header:has(:focus-visible) .view-switch {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* Hidden, the controls keep their place, so that nothing moves when a mouse
+   comes over the page. Without hover nothing comes over the page: a tap calls
+   them back, and until then their place is the board's. On a touch screen it
+   is a finger-sized row, and below 901px a whole second one.
+
+   Out of the layout, but not display: none: they stay in the tab order, so a
+   keyboard still finds them, also when the focus comes in from outside (from
+   the page around a card). The focus on one of them ends this rule, and the
+   one above shows them. A browser without :has() drops the rule and the
+   controls keep their place.
+
+   "Or a coarse pointer": some phones report hover although a finger is all
+   they have. app.js asks the same question before a mouse move reveals. */
+@media (hover: none), (pointer: coarse) {
+    body.kiosk-mode:not(.kiosk-reveal) .display-header:not(:has(:focus-visible)) .header-right .btn-icon,
+    body.kiosk-mode:not(.kiosk-reveal) .display-header:not(:has(:focus-visible)) .view-switch {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        min-width: 0;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
 }
 
 .kiosk-exit-hint {
     position: fixed;
     left: 50%;
-    bottom: var(--space-6);
+    bottom: calc(var(--space-6) + var(--safe-bottom));
+    /* Without a width of its own a box at left: 50% may only be half the
+       screen wide, which on a phone wraps the hint into a column. */
+    width: max-content;
+    max-width: calc(100vw - 2 * var(--space-4));
     transform: translateX(-50%) translateY(8px);
     padding: var(--space-2) var(--space-4);
-    border-radius: 999px;
+    border-radius: 20px;
+    text-align: center;
     background: var(--surface-3);
     color: var(--text-2);
     font-size: var(--text-sm);
@@ -1394,10 +1528,32 @@ body.kiosk-mode .display-header:hover .view-switch {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
-    z-index: 100;
+    z-index: 1300;            /* above the map (Leaflet up to 1000, toolbar 1100) and the settings panel */
 }
 
 .kiosk-exit-hint.visible { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* ===== Scrolling =====
+   A list dragged past its end must not hand the gesture on to the page behind
+   it — that is what scrolls the board under an open settings panel, or pulls
+   the browser's reload spinner down in the middle of reading departures. */
+.settings-content,
+.departures-list,
+.journey-results,
+.search-results,
+.station-tabs { overscroll-behavior: contain; }
+
+/* Inside a frame the page behind is the host's dashboard, and that has to
+   keep scrolling when the pointer or the finger is on the card. (js/embed.js
+   sets data-embedded; the attribute is what lets these outrank the rules
+   above, the one on body and the one in compact.css.) */
+html[data-embedded] body,
+html[data-embedded] .settings-content,
+html[data-embedded] .departures-list,
+html[data-embedded] .journey-results,
+html[data-embedded] .journey-view,
+html[data-embedded] .search-results,
+html[data-embedded] .station-tabs { overscroll-behavior: auto; }
 
 /* ===== Scrollbars ===== */
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
@@ -1406,8 +1562,11 @@ body.kiosk-mode .display-header:hover .view-switch {
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
 
-/* ===== Responsive ===== */
-@media (max-width: 1180px) {
+/* ===== Responsive =====
+   Width decides the layout, the pointer decides the size of what you press
+   (next section), and css/compact.css takes over the chrome on a phone, in a
+   short window and inside a Home Assistant card. */
+@media (max-width: 1279px) {
     /* Icons carry the meaning; the labels are the first thing to go. */
     .view-btn span { display: none; }
     .view-btn { padding: var(--space-1) var(--space-2); }
@@ -1420,23 +1579,47 @@ body.kiosk-mode .display-header:hover .view-switch {
     .view-switch { order: 3; width: 100%; justify-content: space-between; }
     .view-btn { flex: 1; justify-content: center; }
 
+    /* Too narrow to push the board aside: the panel lies over it. It has to
+       clear the map, whose toolbar sits at 1100 and Leaflet's panes below. */
     .settings-panel {
+        --panel-width: min(calc(380px + var(--safe-left)), 88vw);
         position: fixed;
         inset: 0 auto 0 0;
-        z-index: 50;
-        width: min(340px, 88vw);
-        margin-left: min(-340px, -88vw);
+        z-index: 1210;
         box-shadow: var(--shadow);
     }
 
-    .settings-panel.open { margin-left: 0; }
+    .settings-backdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        z-index: 1200;
+        background: rgba(0, 0, 0, 0.55);
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity var(--slow) var(--ease), visibility 0s linear var(--slow);
+    }
+
+    .settings-panel.open + .settings-backdrop {
+        opacity: 1;
+        visibility: visible;
+        transition-delay: 0s;
+    }
 
     .station-name { font-size: var(--text-lg); }
 
     /* Two boards side by side stop being readable on a phone. */
     .split-view { grid-template-columns: 1fr; grid-template-rows: 1fr 1px 1fr; }
 
-    .journey-meta { margin-left: 0; width: 100%; }
+    /* Duration and changes follow the times instead of sitting in a column
+       of their own at the far edge. */
+    .journey-meta { margin-left: 0; }
+}
+
+/* A row of its own is wide enough for the words again — from a tablet in
+   portrait down to a large phone on its side. */
+@media (min-width: 621px) and (max-width: 900px) {
+    .view-btn span { display: inline; }
 }
 
 @media (max-width: 620px) {
@@ -1444,190 +1627,159 @@ body.kiosk-mode .display-header:hover .view-switch {
 
     .board-header,
     .departure-row {
-        grid-template-columns: 52px 1fr 78px;
+        grid-template-columns: 3.25rem 1fr 4.875rem;
         gap: var(--space-2);
     }
 
     .col-platform { display: none; }
-    .col-destination { font-size: var(--text-base); }
     .journey-controls { flex-direction: column; align-items: stretch; }
     .journey-arrow { display: none; }
+
+    /* "S+U Alexanderplatz Bhf (Berlin) [Tram]" cut off after "S+U Alexa…"
+       says less than the same on two lines, and two lines still fit the row. */
+    .departure-row .col-destination {
+        font-size: var(--text-base);
+        line-height: 1.2;
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        overflow-wrap: anywhere;
+    }
+
+    .board-header .col-destination { font-size: var(--text-xs); }
+
+    /* Same for a saved station in the settings: the whole name, on two lines
+       if need be, rather than "S+U Alexanderpl…" next to its controls. */
+    .station-info { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+
+    /* A phone has no room to leave a strip of board beside the panel, and a
+       strip that narrow is not a target anyone hits to close it: the panel is
+       the whole screen and closes with its own button. */
+    .settings-panel {
+        --panel-width: 100vw;
+        border-right: 0;
+        box-shadow: none;
+        padding-right: var(--safe-right);
+    }
 }
 
-/* =============================================================================
-   Compact mode — embedded in a short box
-
-   The app's usual home is a wall display. Inside a Home Assistant card it gets
-   a fixed, short viewport (a 10-row card is ~630px tall) on a phone-width
-   column, and the full-size chrome eats a third of it before a single
-   departure is drawn.
-
-   Keyed on viewport HEIGHT rather than width: an iPhone in landscape inside a
-   card is 836x632 — wide, but just as short as portrait, and it is the height
-   that decides how many rows fit.
-   ========================================================================== */
-@media (max-height: 760px) {
-    /* One header row instead of three: title, switch, settings. */
-    .display-header {
-        flex-wrap: nowrap;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-    }
-
-    .station-name { font-size: var(--text-md); }
-
-    /* The phone already shows a clock, and the app's own is to the pixel the
-       most expensive thing in the header. */
-    .clock { display: none; }
-
-    /* Fullscreen is meaningless inside an iframe. */
-    #kiosk-btn { display: none; }
-
-    .view-switch { order: 0; width: auto; margin-left: auto; }
-    .view-btn { flex: 0 0 auto; padding: var(--space-1) var(--space-2); }
-    .view-btn span { display: none; }
-
-    .btn-icon { width: 30px; height: 30px; }
-
-    /* "Letzte Aktualisierung" and the data source are reference information,
-       not something you read off a glanceable board. */
-    .display-footer { display: none; }
-
-    /* …unless the selected source requires a visible credit, which is a
-       condition of using its data and outranks the space it costs. The rest of
-       the footer still goes; only the link stays. */
-    body[data-attribution="required"] .display-footer {
-        display: flex;
-        justify-content: flex-end;
-        padding: 0 var(--space-3) var(--space-1);
-        border-top: 0;
-    }
-
-    body[data-attribution="required"] #last-update,
-    body[data-attribution="required"] .data-source { display: none; }
-
-    /* Tighter rows: the point of the card is how many departures fit. */
-    .departure-row { min-height: 44px; }
-    .col-departure { font-size: var(--text-md); }
-    .col-destination { font-size: var(--text-base); }
-    .board-header { padding-top: var(--space-1); padding-bottom: var(--space-1); }
-
-    .split-pane-header { padding: var(--space-2) var(--space-3); font-size: var(--text-base); }
-    .station-tabs { padding: var(--space-1) var(--space-3); }
-    .alerts-banner { padding: var(--space-1) var(--space-3); }
-
-    /* Journey: the controls were taking the whole card and leaving no room
-       for the connections they produce. */
-    .journey-controls { padding: var(--space-2) var(--space-3); gap: var(--space-2); }
-    .journey-results { padding: var(--space-2) var(--space-3) var(--space-4); gap: var(--space-2); }
-    .journey-meta-row { padding: 0 var(--space-3) var(--space-2); }
-    .journey-card { padding: var(--space-3); }
-    /* Map: the toolbar is the busiest row in the app - a heading, a search
-       field, a toggle, seven product chips, two buttons and a status line. At
-       full size it fitted one row; in a card it wrapped to four and took a
-       fifth of the box before any map was drawn. */
-    .map-toolbar {
-        padding: var(--space-2) var(--space-3);
-        gap: var(--space-2);
-        row-gap: var(--space-1);
-    }
-
-    .map-title {
-        font-size: var(--text-sm);
-        max-width: 40%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    /* 190px of fixed width is a luxury here; let the field take what is left. */
-    .map-line-search { width: auto; flex: 1 1 130px; min-width: 0; }
-
-    .map-toolbar .btn-ghost { padding: var(--space-1) var(--space-2); }
-    .label-long { display: none; }
-    .label-short { display: inline; }
-
-    /* The status line always claimed a row of its own (margin-left: auto).
-       Floated just below the toolbar it costs nothing: it is anchored to the
-       toolbar, which already sits above the map at z-index 1100, and the map's
-       top-right corner is the one Leaflet leaves free (zoom is top-left, the
-       attribution bottom-right). */
-    .map-status {
-        position: absolute;
-        top: calc(100% + var(--space-2));
-        right: var(--space-3);
-        left: auto;
-        margin-left: 0;
-        max-width: calc(100% - 90px);
-        padding: 2px var(--space-2);
-        border-radius: var(--radius-sm);
-        background: var(--surface-1);
-        background: color-mix(in srgb, var(--surface-1) 92%, transparent);
-        border: 1px solid var(--line);
-        text-align: right;
-        pointer-events: none;
-    }
-
-    .map-status:empty { display: none; }
-
-    /* The card is short, so the button sits closer to the edge — but not on
-       top of Leaflet's attribution, which at this width the centred pill is
-       wide enough to reach. */
-    .map-reload-area {
-        bottom: calc(var(--space-2) + 18px);
-        padding: var(--space-1) var(--space-3);
-        font-size: var(--text-xs);
-    }
-
-    /* LED: the panel is a fixed 4:1 shape, so all the room it can use is
-       width - and the wall-display padding was eating 48px of it. */
-    .led-view { padding: var(--space-3); }
-    .led-frame { padding: var(--space-3); }
+/* The smallest phones (320–360px): every pixel the fixed columns give up is
+   one the destination gets. */
+@media (max-width: 360px) {
+    .board-header,
+    .departure-row { grid-template-columns: 3rem 1fr 4.375rem; }
 }
 
-/* Narrow *and* short — a phone-sized card, the tightest case there is. */
-@media (max-height: 760px) and (max-width: 620px) {
-    /* At this width the title only ever truncates to "Verbindun…" or
-       "BVG Abfa…", while the active view is already obvious from the switch
-       and each view labels its own content. The one exception is the single
-       board, where the title IS the station name and carries real meaning. */
-    body:not([data-view="single"]) .station-name { display: none; }
-
-    /* Two panes stacked in a 630px box: the repeated column headers cost a
-       row of departures each, and the layout is self-evident without them. */
-    .split-pane .board-header { display: none; }
-
-    /* With several stations the tabs already name the one on screen, so the
-       header title only repeats it - truncated, at that ("U Weberw..."). */
-    body[data-view="single"]:has(#station-tabs:not(.hidden)) .station-name { display: none; }
-
-    /* Two rows, not four: origin on one line, then destination + star +
-       button sharing the next. "VON"/"NACH" go with them - the select reads
-       "Zuhause" and the field says "Ziel suchen", so the labels were spending
-       a row each to repeat their own controls. */
-    .journey-controls { flex-direction: row; flex-wrap: wrap; align-items: center; }
-    .journey-endpoint { flex: 1 1 100%; min-width: 0; }
-    .journey-endpoint label { display: none; }
-    .journey-endpoint:last-of-type { flex: 1 1 90px; }
-    .journey-fav { flex: 0 0 auto; }
-    .journey-controls .btn-primary { flex: 0 0 auto; padding: var(--space-2) var(--space-3); }
-
-    .journey-walk-note { margin-left: 0; }
-
-    /* Two lines of controls fit once the buttons are down to their glyphs. */
-    .map-toolbar .btn-ghost {
-        min-width: 30px;
-        padding: var(--space-1);
-        text-align: center;
+/* ===== Touch =====
+   A finger is about 9 mm wide and has no hover. Where the main pointer is one,
+   everything you press gets a target of 40–44px, and every text field gets
+   16px type: below that, iOS zooms the page in on focus and never zooms back
+   out. Nothing here changes what the board looks like with a mouse. */
+@media (pointer: coarse) {
+    input[type="text"],
+    input[type="number"],
+    select,
+    .map-line-search input,
+    input.walk-time-input {
+        font-size: max(16px, 1rem);
     }
 
-    /* "Karte"/"Route" say nothing the view switcher has not already said; a
-       real heading (the line being shown) still earns its place. */
-    .map-title.is-default { display: none; }
-    .map-title { max-width: 90px; }
+    input[type="text"],
+    input[type="number"],
+    select { min-height: 44px; }
 
-    /* A 280px dropdown would hang off the edge of a phone-width card. */
-    .map-line-search .search-results { width: auto; }
+    .btn-icon { width: 44px; height: 44px; font-size: 1.25rem; }
+    /* Below 1280px the buttons are icons only: as wide as a finger, too. */
+    .view-btn { min-width: 44px; min-height: 40px; justify-content: center; }
+    .view-btn svg { width: 18px; height: 18px; }
+
+    .btn-primary { min-height: 44px; }
+    .btn-theme { min-height: 44px; padding-left: var(--space-4); padding-right: var(--space-4); }
+    .btn-ghost { min-height: 40px; }
+
+    .station-tabs { gap: var(--space-2); }
+    .station-tab { min-height: 40px; padding-left: var(--space-4); padding-right: var(--space-4); }
+
+    /* Settings: every row is one target. */
+    .toggle-label { min-height: 44px; font-size: var(--text-base); }
+    .toggle-label input[type="checkbox"] { width: 20px; height: 20px; }
+    .filter-toggles { gap: 0 var(--space-2); }
+
+    .saved-station { min-height: 48px; padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); }
+    /* The whole name, on two lines if need be: beside 40px buttons and a
+       16px field, one line holds nine characters of it. */
+    .station-info { font-size: var(--text-base); white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+    .btn-home, .btn-remove { width: 40px; height: 40px; font-size: 1.25rem; flex-shrink: 0; }
+    .btn-home { font-size: 1.05rem; }
+    input.walk-time-input { width: 3.5rem; min-height: 40px; padding: var(--space-1) var(--space-2); }
+
+    .search-result-item { min-height: 48px; font-size: var(--text-base); }
+    .search-results { max-height: min(320px, 50vh); }
+
+    /* Journey */
+    /* The × is the end of the chip, at the chip's height and 40px wide, not a
+       sliver beside the name that the thumb takes for the chip itself. */
+    .fav-chip { min-height: 40px; padding: 0 0 0 var(--space-3); font-size: var(--text-base); }
+    .fav-remove { align-self: stretch; display: flex; align-items: center; justify-content: center; min-width: 40px; padding: 0; }
+
+    /* Map */
+    .map-filter { min-width: 36px; height: 40px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
+    .map-filters { gap: var(--space-2); }
+    .map-live { min-height: 40px; }
+    .map-reload-area { min-height: 44px; }
+    /* Leaflet's stylesheet loads with the map, after this one: the extra
+       class is what lets this win over its 30px. */
+    .map-view .leaflet-touch .leaflet-bar a { width: 40px; height: 40px; line-height: 40px; }
+}
+
+/* The 40px buttons and the 16px field take 32px from the station name; beside
+   the board the panel gets them back. (Below 901px, where it lies over the
+   board, it is this wide already.) */
+@media (pointer: coarse) and (min-width: 901px) {
+    .settings-panel { --panel-width: calc(380px + var(--safe-left)); }
+}
+
+/* That panel and a header of finger-sized controls leave the title less room
+   than it had, at 901px none at all. While the panel is open the clock steps
+   aside for it. */
+@media (pointer: coarse) and (min-width: 901px) and (max-width: 1439px) {
+    .settings-panel.open ~ .display .clock { display: none; }
+}
+
+/* Without hover, :hover is whatever was tapped last and stays lit until the
+   next tap somewhere else. Take the hover looks back and answer the press
+   itself instead. */
+@media (hover: none) {
+    .btn-icon:not([aria-pressed="true"]):hover { background: transparent; color: var(--text-3); }
+    .view-btn:not(.active):hover,
+    .station-tab:not(.active):hover { color: var(--text-3); }
+    .btn-ghost:hover { border-color: var(--line-strong); color: var(--text-2); }
+    .btn-theme:not(.active):hover { color: var(--text-2); border-color: var(--line-strong); }
+    .btn-remove:hover { background: transparent; color: var(--text-3); }
+    .btn-home:not(.active):hover { color: var(--text-3); }
+    .btn-primary:hover { filter: none; }
+    .departure-row.is-clickable:hover { background: transparent; }
+    .search-result-item:hover { background: transparent; }
+    .journey-card:not(.is-selected):hover { border-color: var(--line); }
+    .fav-chip:hover { border-color: var(--line-strong); color: var(--text-2); }
+    .fav-remove:hover { color: var(--text-3); }
+    .map-reload-area:hover { background: var(--surface-2); }
+
+    .btn-icon:active,
+    .btn-remove:active,
+    .btn-home:active { background: var(--surface-3); color: var(--text-1); }
+    .view-btn:active,
+    .station-tab:active { color: var(--text-1); }
+    .btn-ghost:active,
+    .btn-theme:active,
+    .fav-chip:active { border-color: var(--accent); color: var(--text-1); }
+    .btn-primary:active { filter: brightness(1.15); }
+    .departure-row.is-clickable:active,
+    .search-result-item:active { background: var(--surface-3); }
+    .journey-card:active { border-color: var(--line-strong); }
+    .map-reload-area:active { background: var(--surface-3); }
 }
 
 /* ===== Reduced motion ===== */
@@ -1637,4 +1789,10 @@ body.kiosk-mode .display-header:hover .view-switch {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
     }
+
+    /* 0.01ms is still a transition, and for that instant it holds back the
+       visibility the panel's controls inherit: the focus openSettings() moves
+       into the panel would be refused. Opening, nothing in it transitions. */
+    .settings-panel.open,
+    .settings-panel.open * { transition-duration: 0s !important; }
 }

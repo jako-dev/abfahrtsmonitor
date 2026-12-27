@@ -11,7 +11,7 @@
 // of old and new files. Nobody has to remember to bump it. The literal below
 // is only what an unstamped copy (local development, a plain file copy) uses;
 // the fetch handler revalidates in the background, so those still update.
-const CACHE_VERSION = '3ce6a8773e0b';
+const CACHE_VERSION = '7f9f473c9014';
 const CACHE_NAME = `abfahrtsmonitor-shell-${CACHE_VERSION}`;
 
 // Everything index.html loads before the board can render. If one of these is
@@ -22,6 +22,8 @@ const SHELL_FILES = [
     './index.html',
     './manifest.json',
     './css/styles.css',
+    './css/compact.css',
+    './js/embed.js',
     './js/motis.js',
     './js/api.js',
     './js/config.js',
