@@ -735,7 +735,7 @@ static core::Buttons::Event hold(core::Buttons& b, bool up, bool down, uint32_t 
 
 static void test_button_taps() {
     using core::Buttons;
-    Buttons b(true, 5000);
+    Buttons b(true);
     TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, false, 0, 200));
     TEST_ASSERT_EQUAL(Buttons::Toggle, hold(b, false, false, 200, 400));
     TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, true, 400, 600));
@@ -749,28 +749,60 @@ static void test_button_taps() {
 
 static void test_reset_needs_both_buttons() {
     using core::Buttons;
-    Buttons b(true, 5000);
-    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 0, 4900));
-    TEST_ASSERT_TRUE(b.resetHeldMs(4900) > 4000);
-    // Let go in time: no reset, and no tap either.
-    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, false, 4900, 5200));
-    TEST_ASSERT_EQUAL_UINT32(0, b.resetHeldMs(5200));
-    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 5200, 5400));
-    TEST_ASSERT_EQUAL(Buttons::Reset, hold(b, true, true, 6000, 11100));
-    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 11100, 20000));  // once
-    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 20000, 20200));
+    Buttons b(true);
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, true, 0, 3000));
+    TEST_ASSERT_EQUAL_UINT32(0, b.resetHeldMs(3000));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 3000, 7900));
+    TEST_ASSERT_TRUE(b.resetHeldMs(7900) > 4000);
+    // Let go in time: no tap either.
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, false, 7900, 8200));
+    TEST_ASSERT_EQUAL_UINT32(0, b.resetHeldMs(8200));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 8200, 8400));
     // Works across the wrap of millis().
-    Buttons w(true, 5000);
-    TEST_ASSERT_EQUAL(Buttons::Reset, hold(w, true, true, (uint32_t)-2000, 3100));
+    Buttons w(true);
+    hold(w, true, true, (uint32_t)-2000, 3100);
+    TEST_ASSERT_UINT32_WITHIN(50, 5100, w.resetHeldMs(3100));
 }
 
 static void test_board_with_one_button() {
     using core::Buttons;
-    Buttons b(false, 5000);
+    Buttons b(false);
     TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 0, 200));
     TEST_ASSERT_EQUAL(Buttons::Toggle, hold(b, true, false, 200, 400));
-    TEST_ASSERT_EQUAL(Buttons::Reset, hold(b, false, true, 400, 5500));
-    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 5500, 5700));
+    // Held until the countdown showed: letting go cancels it, nothing else.
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, true, 400, 1600));
+    core::ResetCountdown countdown(5000);
+    TEST_ASSERT_TRUE(countdown.show(b.resetHeldMs(1600), 1600) > 0);
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 1600, 1800));
+}
+
+static void test_reset_follows_a_countdown() {
+    core::ResetCountdown c(5000);
+    // The usual case: the display is looked after many times a second.
+    TEST_ASSERT_EQUAL_INT(0, c.show(990, 10990));
+    TEST_ASSERT_EQUAL_INT(4, c.show(1000, 11000));
+    TEST_ASSERT_EQUAL_INT(3, c.show(2500, 12500));
+    TEST_ASSERT_EQUAL_INT(1, c.show(4990, 14990));
+    TEST_ASSERT_FALSE(c.due(4990, 14990));
+    TEST_ASSERT_TRUE(c.due(5000, 15000));
+
+    // The main loop stood still for the whole time: a countdown first.
+    core::ResetCountdown late(5000);
+    TEST_ASSERT_FALSE(late.due(8000, 20000));
+    TEST_ASSERT_EQUAL_INT(4, late.show(8000, 20000));
+    TEST_ASSERT_FALSE(late.due(11900, 23900));
+    TEST_ASSERT_TRUE(late.due(12000, 24000));
+}
+
+static void test_reset_is_dropped_when_let_go() {
+    core::ResetCountdown c(5000);
+    TEST_ASSERT_FALSE(c.due(0, 9000));
+    c.show(1000, 10000);
+    TEST_ASSERT_FALSE(c.due(0, 14500));
+    // Let go and pressed again while the main loop stood still: from the top.
+    c.show(1000, 20000);
+    TEST_ASSERT_FALSE(c.due(2000, 25000));
+    TEST_ASSERT_EQUAL_INT(4, c.show(2000, 25000));
 }
 
 static void test_dim_button_goes_round() {
@@ -781,6 +813,9 @@ static void test_dim_button_goes_round() {
     TEST_ASSERT_EQUAL_INT_ARRAY(expected, seen, 5);
     TEST_ASSERT_EQUAL_INT(80, core::nextBrightness(100, 230));
     TEST_ASSERT_EQUAL_INT(230, core::nextBrightness(5, 230));
+    // At night the day's brightness is the most there is.
+    TEST_ASSERT_EQUAL_INT(80, core::nextBrightness(15, 80));
+    TEST_ASSERT_EQUAL_INT(40, core::nextBrightness(80, 80));
 }
 
 static void test_board_note_names_the_cause() {
@@ -841,6 +876,8 @@ int main() {
     RUN_TEST(test_button_taps);
     RUN_TEST(test_reset_needs_both_buttons);
     RUN_TEST(test_board_with_one_button);
+    RUN_TEST(test_reset_follows_a_countdown);
+    RUN_TEST(test_reset_is_dropped_when_let_go);
     RUN_TEST(test_dim_button_goes_round);
     RUN_TEST(test_board_note_names_the_cause);
     return UNITY_END();

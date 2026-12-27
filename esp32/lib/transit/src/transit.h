@@ -143,6 +143,8 @@ struct Departure {
     int32_t delaySeconds;
     bool cancelled;
     bool realTime;
+    bool bareNumber;                  // `line` is the number of this one train, without
+                                      // the name of a line or of a kind of train
     float destLat;                    // NaN if unknown; only used to spot duplicates
     float destLon;
     uint32_t runNumber;               // the digits of the train number, 0 if the source
@@ -246,7 +248,11 @@ ReadResult readDepartures(Dialect dialect, TReader& in, TVisitor visit) {
 //
 //   lines    one line per row, "U2<TAB>subway" (the product may be missing).
 //            Only these are shown; empty: every line.
-//   hidden   one destination per row, "U2<TAB>Pankow". These are left out.
+//   hidden   one destination per row, "U2<TAB>Pankow<TAB>subway" (the product
+//            may be missing). These are left out.
+//
+// A long-distance train carries a number that is its own ("ICE 542") and has
+// none tomorrow, so these are chosen by their kind: "ICE<TAB>express".
 //
 // Lines are chosen, destinations are ruled out, on purpose: a service that
 // ends short of its usual terminus has a destination nobody has seen before,

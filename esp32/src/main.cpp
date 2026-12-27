@@ -252,8 +252,8 @@ unsigned long lastSuccessfulFetch = 0;  // millis() of last successful API respo
 #define BUTTON_POLL_INTERVAL 10  // ms
 std::atomic<uint8_t> toggleTaps{0};
 std::atomic<uint8_t> dimTaps{0};
-std::atomic<bool> resetRequested{false};
 std::atomic<uint32_t> resetHeldFor{0};
+core::ResetCountdown resetCountdown(RESET_HOLD_TIME);  // loop() only
 
 // ===== Deferred work =====
 // AsyncWebServer callbacks run on the AsyncTCP task. That task has a small
@@ -649,14 +649,13 @@ void updatePower() {
 
 // ===== Buttons =====
 static void pollButtons(void*) {
-    static core::Buttons buttons(UP_BUTTON_PIN >= 0, RESET_HOLD_TIME);
+    static core::Buttons buttons(UP_BUTTON_PIN >= 0);
     const bool up = UP_BUTTON_PIN >= 0 && digitalRead((uint8_t)UP_BUTTON_PIN) == LOW;
     const bool down = digitalRead(DOWN_BUTTON_PIN) == LOW;
     const uint32_t now = millis();
     switch (buttons.poll(up, down, now)) {
         case core::Buttons::Toggle: toggleTaps++; break;
         case core::Buttons::Dim: dimTaps++; break;
-        case core::Buttons::Reset: resetRequested = true; break;
         case core::Buttons::None: break;
     }
     resetHeldFor = buttons.resetHeldMs(now);
@@ -676,7 +675,7 @@ void setupButtons() {
 }
 
 void handleButtons() {
-    if (resetRequested) factoryReset();
+    if (resetCountdown.due(resetHeldFor, millis())) factoryReset();
 
     // Every tap counts, also those made while loop() was busy.
     const uint8_t toggles = toggleTaps.exchange(0);
@@ -687,8 +686,12 @@ void handleButtons() {
 
     if (dims > 0 && !power.isDark()) {
         // The brightness that is on the panel right now is the one to change.
-        int& value = power.light() == core::Light::Dimmed ? nightBrightness : brightnessSetting;
-        for (uint8_t i = 0; i < dims; i++) value = core::nextBrightness(value, MAX_BRIGHTNESS);
+        // The night is never brighter than the day, so steps above that
+        // would change nothing.
+        const bool dimmed = power.light() == core::Light::Dimmed;
+        int& value = dimmed ? nightBrightness : brightnessSetting;
+        const int brightest = dimmed ? min(brightnessSetting, MAX_BRIGHTNESS) : MAX_BRIGHTNESS;
+        for (uint8_t i = 0; i < dims; i++) value = core::nextBrightness(value, brightest);
         applyBrightness();
         saveSettings();
         showNotice("Helligkeit " + String((value * 100 + MAX_BRIGHTNESS / 2) / MAX_BRIGHTNESS) + " %");
@@ -2974,9 +2977,9 @@ static void renderBoardNote(const display::Settings& settings) {
 // While somebody holds the buttons for a factory reset: say so, and count
 // down. True if that is what the panel shows now.
 bool renderResetCountdown() {
-    const uint32_t held = resetHeldFor;
-    if (held < 1000 || held >= RESET_HOLD_TIME) return false;
-    const String countdown = "Werksreset in " + String((RESET_HOLD_TIME - held + 999) / 1000) + " s";
+    const int seconds = resetCountdown.show(resetHeldFor, millis());
+    if (seconds == 0) return false;
+    const String countdown = "Werksreset in " + String(seconds) + " s";
     const char* const lines[] = { countdown.c_str(), "Loslassen: abbrechen" };
     display::drawMessage(frame, lines, 2, display::rgb(255, 0, 0));
     presentFrame();
@@ -2988,6 +2991,7 @@ bool renderResetCountdown() {
 bool renderTestPicture() {
     const unsigned long since = testPictureSince;
     if (since == 0) return false;
+    if (renderResetCountdown()) return true;
     const unsigned long step = (millis() - since) / TEST_PICTURE_STEP;
     if (step >= (unsigned long)display::kTestPatternSteps * TEST_PICTURE_ROUNDS) {
         testPictureSince = 0;

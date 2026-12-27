@@ -702,6 +702,60 @@ static void test_station_filter_picks_lines_and_drops_destinations() {
     filter.lines = "";
     TEST_ASSERT_TRUE(filter.shows(leaving("S7", "suburban", "Ahrensfelde")));
     TEST_ASSERT_FALSE(filter.shows(leaving("U2", "subway", "Ruhleben")));
+
+    // A tram 1 and a bus 1 may both go to the same place.
+    filter.hidden = "1\tHauptbahnhof\ttram";
+    TEST_ASSERT_FALSE(filter.shows(leaving("1", "tram", "Hauptbahnhof")));
+    TEST_ASSERT_TRUE(filter.shows(leaving("1", "bus", "Hauptbahnhof")));
+    TEST_ASSERT_TRUE(filter.shows(leaving("1", "tram", "Bensberg")));
+}
+
+static void test_long_distance_trains_are_chosen_by_kind() {
+    // As the BVG service sends them: every train has a number of its own.
+    const char* json = R"json({"departures":[
+        {"when":"2026-12-27T18:00:00+01:00","direction":"München Hbf","line":{"name":"ICE 1605","product":"express"}},
+        {"when":"2026-12-27T18:10:00+01:00","direction":"Hamburg-Altona","line":{"name":"ICE 706","product":"express"}},
+        {"when":"2026-12-27T18:20:00+01:00","direction":"Köln Hbf","line":{"name":"1242","product":"express"}},
+        {"when":"2026-12-27T18:30:00+01:00","direction":"Köln Hbf","line":{"name":"1325","product":"express"}},
+        {"when":"2026-12-27T18:40:00+01:00","direction":"Zoo","line":{"name":"100","product":"bus"}}
+    ]})json";
+    Departure list[5];
+    TEST_ASSERT_EQUAL_UINT(5, parseDepartures(Dialect::HafasRest, json, list, 5));
+    TEST_ASSERT_EQUAL_STRING("ICE 1605", list[0].line);  // the badge keeps the number
+
+    transit::LineCollector collector;
+    for (const Departure& d : list) collector.add(d);
+    JsonDocument doc;
+    collector.write(doc);
+    TEST_ASSERT_EQUAL_UINT(3, doc.as<JsonArray>().size());
+    TEST_ASSERT_EQUAL_STRING("ICE", doc[0]["line"]);
+    TEST_ASSERT_EQUAL_UINT(2, doc[0]["directions"].size());
+    TEST_ASSERT_EQUAL_STRING("Weitere Fernzüge", doc[1]["line"]);
+    TEST_ASSERT_EQUAL_STRING("100", doc[2]["line"]);
+
+    // What was picked today fits the trains of tomorrow.
+    transit::StationFilter filter;
+    filter.lines = "ICE\texpress";
+    filter.hidden = "ICE\tHamburg-Altona\texpress";
+    TEST_ASSERT_TRUE(filter.shows(list[0]));
+    TEST_ASSERT_FALSE(filter.shows(list[1]));
+    TEST_ASSERT_FALSE(filter.shows(list[2]));
+    TEST_ASSERT_TRUE(filter.shows(leaving("ICE 9999", "express", "Basel SBB")));
+    filter.lines = "Weitere Fernzüge\texpress";
+    TEST_ASSERT_TRUE(filter.shows(list[3]));
+    TEST_ASSERT_FALSE(filter.shows(list[4]));
+
+    // Transitous names lines, also with a bare number: those stay apart.
+    transit::LineCollector lines;
+    lines.add(leaving("10", "express", "Köln Hbf"));
+    lines.add(leaving("FLX10", "express", "Köln Hbf"));
+    lines.add(leaving("FlixTrain FLX20", "express", "Köln Hbf"));
+    lines.add(leaving("RE 1", "regional", "Magdeburg"));
+    lines.write(doc);
+    TEST_ASSERT_EQUAL_STRING("10", doc[0]["line"]);
+    TEST_ASSERT_EQUAL_STRING("FLX10", doc[1]["line"]);
+    TEST_ASSERT_EQUAL_STRING("FlixTrain FLX20", doc[2]["line"]);
+    TEST_ASSERT_EQUAL_STRING("RE 1", doc[3]["line"]);
 }
 
 static void test_station_filter_narrows_the_request() {
@@ -726,7 +780,12 @@ static void test_station_filter_narrows_the_request() {
 static void test_station_filter_shape_is_checked() {
     TEST_ASSERT_TRUE(transit::isValidStationFilter("", ""));
     TEST_ASSERT_TRUE(transit::isValidStationFilter("U2\tsubway\nM4\ttram", "U2\tS+U Pankow"));
+    TEST_ASSERT_TRUE(transit::isValidStationFilter("", ("U2\t" + std::string(71, 'x') + "\tsubway").c_str()));
+    TEST_ASSERT_FALSE(transit::isValidStationFilter("", "U2\tPankow\tno such product"));
     TEST_ASSERT_FALSE(transit::isValidStationFilter("U2\r\n", ""));
+    // A choice without a line in it would leave the station empty for good.
+    TEST_ASSERT_FALSE(transit::isValidStationFilter("\n", ""));
+    TEST_ASSERT_FALSE(transit::isValidStationFilter("\tsubway", ""));
     TEST_ASSERT_FALSE(transit::isValidStationFilter("a line name of 24 letters", ""));
     TEST_ASSERT_FALSE(transit::isValidStationFilter("", ("U2\t" + std::string(72, 'x')).c_str()));
     TEST_ASSERT_TRUE(transit::isValidStationFilter("", ("U2\t" + std::string(71, 'x')).c_str()));
@@ -1177,6 +1236,7 @@ int main(int, char**) {
     RUN_TEST(test_unexpected_shapes_are_errors);
     RUN_TEST(test_reading_stops_when_the_visitor_has_enough);
     RUN_TEST(test_station_filter_picks_lines_and_drops_destinations);
+    RUN_TEST(test_long_distance_trains_are_chosen_by_kind);
     RUN_TEST(test_station_filter_narrows_the_request);
     RUN_TEST(test_station_filter_shape_is_checked);
     RUN_TEST(test_lines_of_a_station_are_collected);

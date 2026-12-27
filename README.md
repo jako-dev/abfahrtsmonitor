@@ -422,11 +422,13 @@ plain ESP32 DevKit wired by hand (see [Components](#components)). It is a
 [PlatformIO](https://platformio.org/) project and independent of the web app:
 the device fetches departures itself and serves its own configuration page.
 
-![Rendering of the hardware display in its 3D-printed enclosure](docs/images/enclosure.jpg)
+![Rendering of the hardware display in its 3D-printed enclosure, with a tinted front sheet, standing on two feet](docs/images/enclosure.jpg)
 
 *Rendering, not a photo: the 3D-printed enclosure with both panels, the
-firmware's pixel font and sample departures in a single amber colour.* The
-printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
+optional tinted front sheet, the firmware's pixel font and sample departures
+in a single amber colour.* The printable enclosure (OpenSCAD source, STL and
+3MF files, parts list) stands on two feet or hangs on the wall and has keys
+for the buttons UP and DOWN. It lives in
 [jako-dev/3d-prints](https://github.com/jako-dev/3d-prints/tree/main/modelle/abfahrtsmonitor-gehaeuse).
 
 ### What it does
@@ -787,14 +789,21 @@ phone, two on a tablet or a phone held sideways, three on a desktop.
 ### Lines and destinations
 
 *Linien* next to a saved station lists what leaves there within the next
-hour. Untick what the display should not show.
+hour. At first *Alle Linien, auch neue* is ticked and the station shows
+everything. Untick what the display should not show, or untick *Alle Linien*
+to clear the list and pick a few lines out of many.
 
 - **Lines are chosen, destinations are left out.** Once some lines are
   unticked, only the ticked ones appear. A destination appears unless it was
   unticked, so that a train that ends short of its usual terminus still shows
   up.
 - A line that does not run at the moment is not on the list. Night lines are
-  best picked at night. What was picked before stays on the list either way.
+  best picked at night. What was picked before stays on the list either way,
+  and only *Alle Linien* brings lines nobody has ticked.
+- Long-distance trains are listed by kind (`ICE`, `IC`), because the number
+  behind it belongs to a single train. BVG and VBB give FlixTrain nothing but
+  such a number: those trains are *Weitere Fernzüge*. Transitous has real
+  line names for them.
 - The station then asks for up to 100 departures of the next hour (60 from
   Transitous) and keeps the ones you picked. At a very busy stop a line that
   runs once an hour can still be missing.
@@ -810,9 +819,12 @@ hour. Untick what the display should not show.
 | Next brightness (100, 65, 35, 17, 7 %) | tap DOWN | configuration page only |
 | Factory reset | hold UP and DOWN for five seconds | hold BOOT for five seconds |
 
-While the reset is held the display counts down; letting go cancels it. In a
-dimmed night, DOWN changes the brightness of the night. While the device
-waits for a departure service it answers a tap a second or two later.
+While the reset is held the display counts down; letting go cancels it. There
+is no reset without that countdown: if the device is busy when the buttons go
+down, it starts a little later and the five seconds get longer. In a dimmed
+night, DOWN changes the brightness of the night, up to that of the day. While
+the device waits for a departure service it answers a tap a second or two
+later.
 
 ### Controlling the display from Home Assistant
 

@@ -352,12 +352,21 @@ void clear(Departure& departure) {
     departure.delaySeconds = 0;
     departure.cancelled = false;
     departure.realTime = false;
+    departure.bareNumber = false;
     departure.destLat = NAN;
     departure.destLon = NAN;
     departure.runNumber = 0;
     departure.runTag = 0;
     departure.station = 0;
     departure.walkMinutes = 0;
+}
+
+bool isNumber(const char* text) {
+    if (*text == '\0') return false;
+    for (; *text; text++) {
+        if (*text < '0' || *text > '9') return false;
+    }
+    return true;
 }
 
 bool readTime(JsonVariantConst value, int64_t* out) {
@@ -380,6 +389,9 @@ bool fromHafas(JsonObjectConst item, Departure& out) {
     copyLabel(out.line, sizeof(out.line), line["name"] | "");
     copyText(out.direction, sizeof(out.direction), item["direction"] | "", SIZE_MAX);
     copyText(out.product, sizeof(out.product), line["product"] | "", SIZE_MAX);
+    // FlixTrain runs under nothing but its train number here ("1801"). (In
+    // Transitous a bare number is a line: "10" for the ICE line 10.)
+    out.bareNumber = strcmp(out.product, "express") == 0 && isNumber(out.line);
     out.cancelled = item["cancelled"] | false;
     out.realTime = !item["delay"].isNull();
     out.delaySeconds = item["delay"] | 0;
@@ -668,30 +680,62 @@ bool sameText(const char* a, size_t length, const char* b) {
     return strlen(b) == length && memcmp(a, b, length) == 0;
 }
 
-bool rowsFit(const char* text, size_t maxLength, size_t maxFirst, size_t maxSecond) {
+bool isText(const char* text, size_t maxLength) {
     if (!text || strlen(text) > maxLength) return false;
     for (const char* p = text; *p; p++) {
         if ((unsigned char)*p < 0x20 && *p != '\t' && *p != '\n') return false;
     }
-    return !anyRow(text, [&](const char*, size_t first, const char*, size_t second) {
-        return first >= maxFirst || second >= maxSecond;
-    });
+    return true;
+}
+
+// Cuts "Pankow<TAB>subway" at its last tab: `*length` becomes that of the
+// first part. Returns the second part, empty if there is none.
+const char* cutProduct(const char* text, size_t* length, size_t* productLength) {
+    for (size_t i = *length; i > 0; i--) {
+        if (text[i - 1] != '\t') continue;
+        *productLength = *length - i;
+        *length = i - 1;
+        return text + i;
+    }
+    *productLength = 0;
+    return text + *length;
+}
+
+// A tram 1 and a bus 1 at the same stop are two lines. Where either side does
+// not say what it is, the name decides.
+bool sameProduct(const char* product, size_t length, const Departure& departure) {
+    return length == 0 || departure.product[0] == '\0' || sameText(product, length, departure.product);
+}
+
+// What the filter calls the line of a departure: the label, but for a
+// long-distance train that has its number in it, its kind.
+std::string filterName(const Departure& departure) {
+    if (departure.bareNumber) return "Weitere Fernz\xC3\xBCge";
+    const char* space = strchr(departure.line, ' ');
+    if (strcmp(departure.product, "express") == 0 && space && space != departure.line &&
+        isNumber(space + 1)) {
+        return std::string(departure.line, space - departure.line);
+    }
+    return departure.line;
 }
 
 }  // namespace
 
 bool StationFilter::shows(const Departure& departure) const {
+    if (empty()) return true;
+    const std::string name = filterName(departure);
     if (!lines.empty() &&
         !anyRow(lines, [&](const char* line, size_t lineLength, const char* product, size_t productLength) {
-            // A tram 1 and a bus 1 at the same stop are two lines.
-            return sameText(line, lineLength, departure.line) &&
-                   (productLength == 0 || departure.product[0] == '\0' ||
-                    sameText(product, productLength, departure.product));
+            return sameText(line, lineLength, name.c_str()) &&
+                   sameProduct(product, productLength, departure);
         })) {
         return false;
     }
     return !anyRow(hidden, [&](const char* line, size_t lineLength, const char* to, size_t toLength) {
-        return sameText(line, lineLength, departure.line) && sameText(to, toLength, departure.direction);
+        size_t productLength;
+        const char* product = cutProduct(to, &toLength, &productLength);
+        return sameText(line, lineLength, name.c_str()) && sameText(to, toLength, departure.direction) &&
+               sameProduct(product, productLength, departure);
     });
 }
 
@@ -711,22 +755,36 @@ Filters StationFilter::narrow(const Filters& base) const {
 }
 
 bool isValidStationFilter(const char* lines, const char* hidden) {
-    return rowsFit(lines, FILTER_LINES_MAX, LINE_BYTES, PRODUCT_BYTES) &&
-           rowsFit(hidden, FILTER_HIDDEN_MAX, LINE_BYTES, DIRECTION_BYTES);
+    if (!isText(lines, FILTER_LINES_MAX) || !isText(hidden, FILTER_HIDDEN_MAX)) return false;
+    size_t chosen = 0;
+    if (anyRow(lines, [&](const char*, size_t line, const char*, size_t product) {
+            chosen++;
+            return line >= LINE_BYTES || product >= PRODUCT_BYTES;
+        })) {
+        return false;
+    }
+    // Text without a line in it would be a choice that nothing fits.
+    if (lines[0] != '\0' && chosen == 0) return false;
+    return !anyRow(hidden, [](const char*, size_t line, const char* to, size_t toLength) {
+        size_t productLength;
+        cutProduct(to, &toLength, &productLength);
+        return line >= LINE_BYTES || toLength >= DIRECTION_BYTES || productLength >= PRODUCT_BYTES;
+    });
 }
 
 void LineCollector::add(const Departure& departure) {
     if (departure.line[0] == '\0') return;
+    const std::string name = filterName(departure);
     Line* line = nullptr;
     for (Line& known : lines_) {
-        if (known.name == departure.line && known.product == departure.product) {
+        if (known.name == name && known.product == departure.product) {
             line = &known;
             break;
         }
     }
     if (!line) {
         if (lines_.size() >= MAX_LINES) return;
-        lines_.push_back(Line{departure.line, departure.product, {}});
+        lines_.push_back(Line{name, departure.product, {}});
         line = &lines_.back();
     }
     if (departure.direction[0] == '\0' || line->directions.size() >= MAX_DIRECTIONS) return;
