@@ -541,13 +541,19 @@
     <script>
     let statusData = {};
 
+    // Walking times that were changed here, by station: a status that was
+    // asked for before the device had them must not bring the old ones back.
+    const walkTimes = new Map();  // id -> {value, savedAt}
+
     async function loadStatus() {
+        const askedAt = performance.now();
         try {
             const r = await fetch('/api/status');
             // An error answer (the device is locked for a moment) is not a
             // status: what the page shows stays as it is until the next one.
             if (!r.ok) return;
             statusData = await r.json();
+            for (const [id, w] of walkTimes) if (w.savedAt < askedAt) walkTimes.delete(id);
             const adminRow = document.getElementById('admin-password-row');
             adminRow.classList.toggle('hidden', !statusData.needs_admin_password);
             document.getElementById('admin-password').required = !!statusData.needs_admin_password;
@@ -811,7 +817,7 @@
             '<div class="station-item">' +
             '<span class="name">' + escHtml(s.name) + stationFlag(s) + stationLines(s) + '</span>' +
             '<div class="station-ctl"><label>Fu\u00dfweg ' +
-            '<input type="number" inputmode="numeric" min="0" max="30" value="' + (parseInt(s.walk_time, 10) || 0) + '" ' +
+            '<input type="number" inputmode="numeric" min="0" max="30" value="' + walkTime(s) + '" ' +
             'data-idx="' + i + '" class="walk-input"> min</label>' +
             (s.native === false ? '' : '<button class="btn-secondary btn-small lines-btn" data-idx="' + i + '">Linien</button>') +
             '<button class="btn-danger btn-small remove-btn" data-idx="' + i + '">Entfernen</button>' +
@@ -828,6 +834,11 @@
         list.querySelectorAll('.remove-btn').forEach(el => {
             el.onclick = () => removeStation(stations[el.dataset.idx].id);
         });
+    }
+
+    function walkTime(s) {
+        const changed = walkTimes.get(s.id);
+        return parseInt(changed ? changed.value : s.walk_time, 10) || 0;
     }
 
     // Why a saved station is not (or only just) on the panel.
@@ -1208,6 +1219,8 @@
     }
 
     async function updateWalkTime(station, val) {
+        const change = { value: val, savedAt: Infinity };
+        walkTimes.set(station.id, change);
         let ok = false;
         try {
             const r = await fetch('/api/stations/walktime', {
@@ -1221,8 +1234,8 @@
             : '<div class="msg msg-error">Der Fußweg konnte nicht gespeichert werden.</div>';
         // The list is not drawn anew here: that could take a button away from
         // under the finger that has just left the field for it.
-        const now = (statusData.stations || []).find(s => s.id === station.id);
-        if (ok && now) now.walk_time = val;
+        if (ok) change.savedAt = performance.now();
+        else if (walkTimes.get(station.id) === change) walkTimes.delete(station.id);
     }
 
     // `el`: the control that was changed, for those that save themselves.
@@ -1247,7 +1260,7 @@
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
         }
-        if (!saved && el) releaseControls([el], asOf);
+        if (el) releaseControls([el], asOf);
         return saved;
     }
 
@@ -1583,9 +1596,9 @@
     // A change the device did not take leaves its controls showing what the
     // device does not use. Unless the person has used them again since the
     // change was sent (`asOf`: `uses` at that moment), they are open again to
-    // what the device reports, and the device is asked. The night mode does
-    // this after a change that was taken as well: Home Assistant and the
-    // buttons change those settings too.
+    // what the device reports, and the device is asked. The same goes for a
+    // change that was taken: Home Assistant and the buttons on the device
+    // change these settings too.
     let releases = 0;
     function releaseControls(controls, asOf) {
         let released = false;
@@ -1761,9 +1774,11 @@
         byId('sleep-end').value = first.end;
     }
 
-    // The device only knows the seven nights. That somebody has asked for one
-    // per day, and has not made them differ yet, only this page knows.
+    // The device only knows the seven nights. That they are being set one by
+    // one, though all are the same at the moment, only this page knows, and
+    // also the hours of a day whose night is switched off.
     let perDayWanted = false;
+    let nightsKnown = false;
 
     // `days`: "22-6,-,..." from Sunday on, "-" for no night (sleep_days).
     // All of these controls go together: once one was used, they stay.
@@ -1773,11 +1788,14 @@
         const parts = String(days || '').split(',');
         const nights = [0, 1, 2, 3, 4, 5, 6].map(d => {
             const m = /^(\d+)-(\d+)$/.exec(parts[d] || '');
-            return m ? { on: true, start: +m[1], end: +m[2] }
-                     : { on: parts[d] !== '-', start: start === undefined ? 22 : start, end: end === undefined ? 6 : end };
+            if (m) return { on: true, start: +m[1], end: +m[2] };
+            if (nightsKnown) return { on: parts[d] !== '-', start: byId('night-start-' + d).value, end: byId('night-end-' + d).value };
+            return { on: parts[d] !== '-', start: start === undefined ? 22 : start, end: end === undefined ? 6 : end };
         });
-        byId('sleep-per-day').checked = perDayWanted || nights.some(n =>
-            n.on !== nights[0].on || n.start !== nights[0].start || n.end !== nights[0].end) || !nights[0].on;
+        nightsKnown = true;
+        if (nights.some(n => n.on !== nights[0].on || n.start !== nights[0].start || n.end !== nights[0].end) ||
+            !nights[0].on) perDayWanted = true;
+        byId('sleep-per-day').checked = perDayWanted;
         setNights(nights);
     }
 
