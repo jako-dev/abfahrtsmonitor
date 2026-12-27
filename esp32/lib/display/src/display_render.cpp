@@ -269,21 +269,91 @@ void renderDepartures(Frame& frame, const Settings& settings, const DepartureVie
     }
 }
 
-void drawMessage(Frame& frame, const char* const* lines, int count, Color color) {
-    frame.clear();
+// Up to three lines, centred in the columns from `left` on.
+static void drawLines(Frame& frame, const char* const* lines, int count, Color color, int left) {
     if (!lines || count <= 0) return;
     if (count > 3) count = 3;
 
-    // The narrow font: 25 characters are guaranteed to fit.
+    // The narrow font: 25 characters are guaranteed to fit across the panel.
     const int pitch = kGlyphHeight + 3;
     const int blockHeight = count * pitch - 3;
-    const int maxWidth = kWidth - 2;
+    const int space = kWidth - left;
+    const int maxWidth = space - 2;
     int y = (kHeight - blockHeight) / 2;
     for (int i = 0; i < count; i++, y += pitch) {
         const char* text = lines[i] ? lines[i] : "";
         int width = textWidth(text, kNarrow);
         if (width > maxWidth) width = maxWidth;
-        drawTextFitted(frame, text, maxWidth, (kWidth - width) / 2, y, color, kNarrow);
+        drawTextFitted(frame, text, maxWidth, left + (space - width) / 2, y, color, kNarrow);
+    }
+}
+
+void drawMessage(Frame& frame, const char* const* lines, int count, Color color) {
+    frame.clear();
+    drawLines(frame, lines, count, color, 0);
+}
+
+void drawQrMessage(Frame& frame, const QrCode& code, const char* const* lines, int count, Color color) {
+    frame.clear();
+    if (code.size == 0) {
+        drawLines(frame, lines, count, color, 0);
+        return;
+    }
+    // A reader expects dark modules on a light ground with a light margin, so
+    // the ground is what is lit. The panel leaves room for a margin of one
+    // and a half to five modules; four is what the standard asks for.
+    frame.fillRect(0, 0, kHeight, kHeight, rgb(255, 255, 255));
+    const int margin = (kHeight - code.size) / 2;
+    for (int y = 0; y < code.size; y++) {
+        for (int x = 0; x < code.size; x++) {
+            if (code.dark(x, y)) frame.set(margin + x, margin + y, kBlack);
+        }
+    }
+    drawLines(frame, lines, count, color, kHeight + 2);
+}
+
+void drawTestPattern(Frame& frame, int step) {
+    frame.clear();
+    const Color white = rgb(255, 255, 255);
+    struct Fill { Color color; const char* name; };
+    static const Fill kFills[] = {
+        {rgb(255, 0, 0), "ROT"},
+        {rgb(0, 255, 0), "GR\xC3\x9CN"},
+        {rgb(0, 0, 255), "BLAU"},
+        {rgb(255, 255, 255), "WEISS"},
+    };
+    step %= kTestPatternSteps;
+
+    if (step == 0) {
+        const char* const names[] = {"LINKS", "RECHTS"};
+        const int half = kWidth / 2;
+        for (int panel = 0; panel < 2; panel++) {
+            const int x0 = panel * half;
+            const Color color = panel == 0 ? rgb(255, 176, 0) : rgb(0, 200, 255);
+            frame.fillRect(x0, 0, half, 1, color);
+            frame.fillRect(x0, kHeight - 1, half, 1, color);
+            frame.fillRect(x0, 0, 1, kHeight, color);
+            frame.fillRect(x0 + half - 1, 0, 1, kHeight, color);
+            // An arrow to the upper edge.
+            for (int i = 0; i < 5; i++) frame.fillRect(x0 + 10 - i, 5 + i, 2 * i + 1, 1, color);
+            frame.fillRect(x0 + 9, 10, 3, 5, color);
+            drawText(frame, "OBEN", x0 + 19, 6, color, kNarrow);
+            drawText(frame, names[panel], x0 + (half - textWidth(names[panel], kWide)) / 2, 20, white, kWide);
+        }
+        return;
+    }
+    if (step <= 4) {
+        const Fill& fill = kFills[step - 1];
+        frame.fillRect(0, 0, kWidth, kHeight, fill.color);
+        // The name stands in dark letters, once on each panel.
+        const int width = textWidth(fill.name, kWide);
+        for (int panel = 0; panel < 2; panel++) {
+            drawText(frame, fill.name, panel * kWidth / 2 + (kWidth / 2 - width) / 2, 12, kBlack, kWide);
+        }
+        return;
+    }
+    for (int y = 0; y < kHeight; y++) {
+        for (int x = (y & 1); x < kWidth; x += 2) frame.set(x, y, white);
     }
 }
 

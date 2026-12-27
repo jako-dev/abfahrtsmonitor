@@ -252,6 +252,20 @@ int main(int argc, char** argv) {
         const char* lines[] = {"Keine Daten", "Quelle nicht erreichbar"};
         drawMessage(frame, lines, 2, messageColor(platform));
         save(dir, "message", frame);
+
+        const char* setup[] = {"WLAN beitreten:", "Abfahrtsmonitor", "192.168.4.1"};
+        QrCode code;
+        makeQrCode("WIFI:T:nopass;S:Abfahrtsmonitor;;", &code);
+        drawQrMessage(frame, code, setup, 3, messageColor(platform));
+        save(dir, "setup", frame);
+        const char* station[] = {"Station suchen:", "192.168.178.42"};
+        makeQrCode("http://192.168.178.42/", &code);
+        drawQrMessage(frame, code, station, 2, messageColor(platform));
+        save(dir, "choose_station", frame);
+        for (int step = 0; step < kTestPatternSteps; step++) {
+            drawTestPattern(frame, step);
+            save(dir, ("test_" + std::to_string(step)).c_str(), frame);
+        }
     }
 
     return g_failed ? 1 : 0;

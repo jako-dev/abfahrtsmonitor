@@ -89,13 +89,25 @@
         .station-item { flex-wrap: wrap; }
         .station-item .name { flex-basis: 9em; font-size: 0.9rem; }
         .station-flag { display: block; font-size: 0.75rem; color: #ffcc00; margin-top: 2px; }
-        .station-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+        .station-lines { display: block; font-size: 0.75rem; color: #a3adc2; margin-top: 2px; }
+        .station-ctl { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-left: auto; }
         .station-ctl label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 0.75rem; color: #a3adc2; }
         .walk-input {
             width: 3.2em; min-height: 40px; padding: 4px; text-align: center;
             border: 1px solid #6b7bb0; border-radius: 6px;
             background: #16213e; color: #eee; font-size: 1rem;
         }
+        #line-picker { background: #0f3460; border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+        #line-picker h3 { font-size: 0.95rem; margin-bottom: 8px; overflow-wrap: anywhere; }
+        #line-picker h4 { font-size: 0.8rem; font-weight: 600; color: #89b4fa; margin: 12px 0 4px; }
+        #line-list { max-height: 420px; overflow-y: auto; margin-bottom: 12px; }
+        .line-row { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; cursor: pointer; }
+        .line-row input { flex: none; width: 20px; height: 20px; accent-color: #ffcc00; }
+        .line-row span { font-size: 0.9rem; color: #eee; min-width: 0; overflow-wrap: anywhere; }
+        .line-row small { color: #a3adc2; }
+        .line-dirs { margin: 0 0 6px 30px; }
+        .line-dirs summary { min-height: 36px; padding: 8px 0; font-size: 0.8rem; color: #a3adc2; cursor: pointer; }
+        .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
         .search-result .detail { color: #a3adc2; font-size: 0.8rem; }
         .provider-credit { font-size: 0.75rem; color: #a3adc2; margin: 4px 0 12px; }
         .provider-credit a { color: #89b4fa; }
@@ -105,7 +117,13 @@
             margin-bottom: 6px; overflow-wrap: anywhere;
             border: 1px solid transparent;
         }
-        @media (max-width: 340px) { .select { padding: 10px 8px; } }
+        @media (max-width: 340px) {
+            .select { padding: 10px 8px; }
+            .sleep-day { grid-template-columns: 6.6em 1fr 1fr; gap: 4px; }
+            .sleep-day .check-row { gap: 6px; }
+            .sleep-day .check-row span, .sleep-day .select { font-size: 0.8rem; }
+            .sleep-day .select { padding: 10px 2px; }
+        }
         .hint { font-size: 0.8rem; color: #a3adc2; margin-bottom: 12px; }
         .screen-preview {
             display: block; width: 100%; height: auto;
@@ -141,7 +159,10 @@
         #sleep-times { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
         #sleep-times div { flex: 1; min-width: 0; }
         #sleep-times span { padding-bottom: 12px; color: #a3adc2; }
-        #sleep-times .select { margin-bottom: 0; }
+        #sleep-times .select, .sleep-day .select { margin-bottom: 0; }
+        .sleep-day { display: grid; grid-template-columns: 7.2em 1fr 1fr; align-items: center; gap: 8px; margin-bottom: 8px; }
+        .sleep-day .check-row { margin: 0; }
+        .sleep-day .select { padding: 10px 8px; }
         .kv {
             display: flex; justify-content: space-between; gap: 12px;
             font-size: 0.85rem; color: #a3adc2; margin-bottom: 8px;
@@ -229,6 +250,17 @@
         <div class="card">
             <h2>Stationen</h2>
             <div class="station-list" id="station-list"></div>
+            <div id="line-picker" class="hidden">
+                <h3 id="line-picker-title" tabindex="-1"></h3>
+                <div id="line-list"></div>
+                <p class="hint" id="line-picker-hint">Aufgelistet ist, was in der nächsten Stunde abfährt. Neue Ziele einer gewählten Linie erscheinen von selbst.</p>
+                <div class="btn-row">
+                    <button class="btn-small" id="line-save" onclick="saveLines()">Speichern</button>
+                    <button class="btn-secondary btn-small" id="line-toggle-all" onclick="toggleAllLines()">Alle abwählen</button>
+                    <button class="btn-secondary btn-small" onclick="closeLines()">Abbrechen</button>
+                </div>
+                <div id="line-msg" role="status"></div>
+            </div>
             <div id="station-remap" class="hidden">
                 <button class="btn-secondary btn-small" onclick="remapStations()">Stationen übertragen</button>
                 <p class="hint">Markierte Stationen wurden mit einer anderen Datenquelle gespeichert. Übertragen sucht sie in der aktuellen Quelle; nicht gefundene bleiben gespeichert.</p>
@@ -244,6 +276,8 @@
         <!-- Display Settings -->
         <div class="card">
             <h2>Anzeige</h2>
+            <button class="btn-secondary btn-block" id="power-btn" disabled onclick="toggleDisplay()">Anzeige ausschalten</button>
+            <div id="power-msg" role="status"></div>
             <label for="api-provider">Datenquelle</label>
             <!-- The options are replaced by the list the firmware reports (/api/settings). -->
             <select id="api-provider" class="select" onchange="changeProvider(this.value)">
@@ -278,8 +312,16 @@
                 <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)">
                 <span id="brightness-val">80</span>
             </div>
+            <label class="check-row">
+                <input type="checkbox" id="rotate-180" onchange="saveSetting('rotate_180', this.checked ? '1' : '0', this)">
+                <span>Bild um 180° drehen</span>
+            </label>
             <p class="hint">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: je nach Design 2 bis 4.</p>
             <div id="display-msg" role="status"></div>
+            <hr>
+            <button class="btn-secondary btn-block" id="test-btn" onclick="toggleTestPicture()">Testbild zeigen</button>
+            <p class="hint">Zeigt etwa 50 Sekunden lang, welches Panel links und welches rechts ist, dann alle LEDs in Rot, Grün, Blau und Weiß. Steht das Bild auf dem Kopf, hilft „Bild um 180° drehen“. Stimmt danach links und rechts nicht, sind die Panels in der falschen Reihenfolge verkabelt.</p>
+            <div id="test-msg" role="status"></div>
         </div>
 
         <!-- Design -->
@@ -369,23 +411,40 @@
         <div class="card">
             <h2>Nachtmodus</h2>
             <label class="check-row">
-                <input type="checkbox" id="sleep-enabled" disabled onchange="saveSleepSettings()">
+                <input type="checkbox" id="sleep-enabled" disabled onchange="saveSleepSettings(event)">
                 <span>Nachtmodus aktiviert</span>
+            </label>
+            <label for="night-action">Nachts</label>
+            <select id="night-action" class="select" disabled onchange="saveSleepSettings(event)">
+                <option value="0">Anzeige ausschalten</option>
+                <option value="1">Anzeige dimmen</option>
+            </select>
+            <div id="night-brightness-row">
+                <label for="night-brightness">Helligkeit nachts</label>
+                <div class="range-row">
+                    <input type="range" id="night-brightness" min="5" max="230" value="15" disabled oninput="document.getElementById('night-brightness-val').textContent=this.value" onchange="saveSleepSettings(event)">
+                    <span id="night-brightness-val">15</span>
+                </div>
+            </div>
+            <label class="check-row">
+                <input type="checkbox" id="sleep-per-day" disabled onchange="saveSleepSettings(event)">
+                <span>Eigene Zeiten je Wochentag</span>
             </label>
             <div id="sleep-times">
                 <div>
                     <label for="sleep-start">Von</label>
-                    <select id="sleep-start" class="select" disabled onchange="saveSleepSettings()">
+                    <select id="sleep-start" class="select" disabled onchange="saveSleepSettings(event)">
                     </select>
                 </div>
                 <span>—</span>
                 <div>
                     <label for="sleep-end">Bis</label>
-                    <select id="sleep-end" class="select" disabled onchange="saveSleepSettings()">
+                    <select id="sleep-end" class="select" disabled onchange="saveSleepSettings(event)">
                     </select>
                 </div>
             </div>
-            <p class="hint">Display und Datenabfrage werden im angegebenen Zeitraum pausiert. Der Webserver bleibt erreichbar.</p>
+            <div id="sleep-days" class="hidden"></div>
+            <p class="hint" id="sleep-hint"></p>
             <div id="sleep-msg" role="status"></div>
         </div>
 
@@ -418,6 +477,9 @@
                 Die LED-Anzeige aktualisiert sich automatisch.
             </p>
             <div class="kv">
+                <span>WLAN-Signal:</span><span id="info-rssi">—</span>
+            </div>
+            <div class="kv">
                 <span>Betriebszeit:</span><span id="info-uptime">—</span>
             </div>
             <div class="kv">
@@ -428,7 +490,8 @@
             </div>
             <hr>
             <button class="btn-danger btn-block" onclick="doFactoryReset()">Werksreset</button>
-            <p class="hint">Löscht alle Einstellungen. Alternativ: Taste <span id="reset-button-name">BOOT</span> am Gerät 5 Sekunden halten.</p>
+            <p class="hint">Löscht alle Einstellungen. Alternativ: <span id="reset-button-name">Taste BOOT</span> am Gerät 5 Sekunden halten.</p>
+            <p class="hint" id="button-help"></p>
             <div id="reset-msg"></div>
         </div>
 
@@ -496,8 +559,15 @@
             renderStations();
             // Which button resets the device depends on the board.
             if (statusData.reset_button) {
-                document.getElementById('reset-button-name').textContent = statusData.reset_button;
+                const both = statusData.reset_button.split('+').map(b => b.trim());
+                document.getElementById('reset-button-name').textContent =
+                    both.length > 1 ? 'Tasten ' + both.join(' und ') + ' zusammen' : 'Taste ' + both[0];
+                document.getElementById('button-help').textContent = both.length > 1
+                    ? 'Kurz drücken: ' + both[0] + ' schaltet die Anzeige ein und aus, ' + both[1] + ' ändert die Helligkeit.'
+                    : 'Kurz drücken: ' + both[0] + ' schaltet die Anzeige ein und aus.';
             }
+            document.getElementById('info-rssi').textContent = signalText(statusData);
+            updateDisplayButtons();
             // Update info panel
             if (statusData.uptime_seconds !== undefined) {
                 const h = Math.floor(statusData.uptime_seconds / 3600);
@@ -507,7 +577,6 @@
             if (statusData.free_heap) {
                 document.getElementById('info-heap').textContent = Math.round(statusData.free_heap / 1024) + ' KB';
             }
-            displaySleeping = !!statusData.display_sleeping;
             updatePreviewNote();
             // The device answers: ask for what the page could not read so
             // far, or is not sure of any more.
@@ -524,6 +593,57 @@
             }
         } catch(e) {
             document.getElementById('status-text').textContent = 'Fehler beim Laden';
+        }
+    }
+
+    // -58 dBm says little to most people.
+    function signalText(status) {
+        const rssi = status.wifi_rssi;
+        if (!status.wifi_connected || !rssi) return '—';
+        const word = rssi >= -60 ? 'sehr gut' : rssi >= -70 ? 'gut' : rssi >= -80 ? 'schwach' : 'sehr schwach';
+        return word + ' (' + String(rssi).replace('-', '−') + ' dBm)';
+    }
+
+    function updateDisplayButtons() {
+        const power = document.getElementById('power-btn');
+        // Before the setup is done the display shows how to go on, always.
+        power.disabled = statusData.mode !== 'running';
+        power.textContent = statusData.display_on === false ? 'Anzeige einschalten' : 'Anzeige ausschalten';
+        document.getElementById('test-btn').textContent =
+            statusData.test_picture ? 'Testbild beenden' : 'Testbild zeigen';
+    }
+
+    // One POST for a button that takes effect at once; true if the device took it.
+    async function press(button, msgId, url, body) {
+        const msgEl = document.getElementById(msgId);
+        button.disabled = true;
+        let ok = false;
+        try {
+            const r = await fetch(url, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: body
+            });
+            ok = r.ok;
+        } catch(e) {}
+        msgEl.innerHTML = ok ? '' : '<div class="msg msg-error">Das Gerät hat nicht geantwortet. Bitte noch einmal versuchen.</div>';
+        button.disabled = false;
+        await loadStatus();
+        return ok;
+    }
+
+    function toggleDisplay() {
+        // Switched on during the night it stays on until the morning.
+        return press(document.getElementById('power-btn'), 'power-msg', '/api/settings',
+            'display_on=' + (statusData.display_on === false ? '1' : '0'));
+    }
+
+    let testPictureTimer;
+    async function toggleTestPicture() {
+        const start = !statusData.test_picture;
+        clearTimeout(testPictureTimer);
+        if (await press(document.getElementById('test-btn'), 'test-msg', '/api/display/test', 'on=' + (start ? '1' : '0')) && start) {
+            testPictureTimer = setTimeout(loadStatus, 50000);  // it has ended by then
         }
     }
 
@@ -681,10 +801,11 @@
         }
         list.innerHTML = stations.map((s, i) =>
             '<div class="station-item">' +
-            '<span class="name">' + escHtml(s.name) + stationFlag(s) + '</span>' +
+            '<span class="name">' + escHtml(s.name) + stationFlag(s) + stationLines(s) + '</span>' +
             '<div class="station-ctl"><label>Fu\u00dfweg ' +
             '<input type="number" inputmode="numeric" min="0" max="30" value="' + (parseInt(s.walk_time, 10) || 0) + '" ' +
             'data-idx="' + i + '" class="walk-input"> min</label>' +
+            (s.native === false ? '' : '<button class="btn-secondary btn-small lines-btn" data-idx="' + i + '">Linien</button>') +
             '<button class="btn-danger btn-small remove-btn" data-idx="' + i + '">Entfernen</button>' +
             '</div></div>'
         ).join('');
@@ -692,6 +813,9 @@
         // ID is text from a transit feed and has no business in the markup.
         list.querySelectorAll('.walk-input').forEach(el => {
             el.onchange = () => updateWalkTime(stations[el.dataset.idx].id, el.value);
+        });
+        list.querySelectorAll('.lines-btn').forEach(el => {
+            el.onclick = () => openLines(stations[el.dataset.idx]);
         });
         list.querySelectorAll('.remove-btn').forEach(el => {
             el.onclick = () => removeStation(stations[el.dataset.idx].id);
@@ -703,6 +827,204 @@
         if (s.native === false) return '<span class="station-flag">Andere Datenquelle – wird nicht angezeigt</span>';
         if (s.stale) return '<span class="station-flag">Kennung veraltet – bitte übertragen</span>';
         return '';
+    }
+
+    // ===== Lines and destinations of a station =====
+    // The device keeps two texts per station (transit::StationFilter): the
+    // chosen lines, "U2<TAB>subway" per row, none meaning all; and the
+    // destinations that are left out, "U2<TAB>Pankow" per row.
+    const rowsOf = text => String(text || '').split('\n').filter(Boolean).map(row => {
+        const tab = row.indexOf('\t');
+        return tab < 0 ? [row, ''] : [row.slice(0, tab), row.slice(tab + 1)];
+    });
+    const PRODUCTS = {
+        subway: 'U-Bahn', suburban: 'S-Bahn', tram: 'Tram', bus: 'Bus',
+        regional: 'Regional', express: 'IC/ICE', ferry: 'Fähre'
+    };
+
+    // What a station shows, in a few words under its name.
+    function stationLines(s) {
+        const lines = rowsOf(s.lines).map(r => r[0]);
+        const hidden = rowsOf(s.hidden).length;
+        if (!lines.length && !hidden) return '';
+        return '<span class="station-lines">' +
+            escHtml(lines.length ? 'Nur ' + lines.join(', ') : 'Alle Linien') +
+            (hidden ? ', ohne ' + hidden + (hidden === 1 ? ' Ziel' : ' Ziele') : '') + '</span>';
+    }
+
+    let picker = null;  // {id, lines: [{line, product, on, dirs: [{name, on}]}]}
+    let pickerGen = 0;
+
+    // What leaves in the next hour, together with what was chosen before: a
+    // chosen line that does not run right now must not get lost on saving.
+    function mergeLines(sample, savedLines, savedHidden) {
+        const chosen = rowsOf(savedLines);
+        const isChosen = l => !chosen.length || chosen.some(c => c[0] === l.line && (!c[1] || c[1] === l.product));
+        const lines = sample.map(l => ({
+            line: l.line, product: l.product || '', seen: true,
+            dirs: (l.directions || []).map(name => ({ name: name, on: true }))
+        }));
+        for (const [line, product] of chosen) {
+            if (!lines.some(l => l.line === line && (!product || l.product === product))) {
+                lines.push({ line: line, product: product, seen: false, dirs: [] });
+            }
+        }
+        for (const [line, name] of rowsOf(savedHidden)) {
+            let of = lines.filter(l => l.line === line);
+            if (!of.length) {
+                of = [{ line: line, product: '', seen: false, dirs: [] }];
+                lines.push(of[0]);
+            }
+            for (const l of of) {
+                const dir = l.dirs.find(d => d.name === name);
+                if (dir) dir.on = false;
+                else l.dirs.push({ name: name, on: false });
+            }
+        }
+        for (const l of lines) l.on = isChosen(l);
+        const order = Object.keys(PRODUCTS);
+        const rank = l => (order.indexOf(l.product) + order.length + 1) % (order.length + 1);
+        return lines.sort((a, b) => rank(a) - rank(b) || a.line.localeCompare(b.line, 'de', { numeric: true }));
+    }
+
+    // The two texts for what is ticked.
+    function filterTexts(lines) {
+        const on = lines.filter(l => l.on);
+        const hidden = new Set();
+        for (const l of on) for (const d of l.dirs) if (!d.on) hidden.add(l.line + '\t' + d.name);
+        return {
+            lines: on.length === lines.length ? '' : on.map(l => l.product ? l.line + '\t' + l.product : l.line).join('\n'),
+            hidden: [...hidden].join('\n')
+        };
+    }
+
+    function closeLines() {
+        pickerGen++;
+        picker = null;
+        document.getElementById('line-picker').classList.add('hidden');
+    }
+
+    async function openLines(station) {
+        closeLines();
+        const gen = pickerGen;
+        const msgEl = document.getElementById('line-msg');
+        const ready = on => {
+            for (const id of ['line-save', 'line-toggle-all']) document.getElementById(id).disabled = !on;
+            document.getElementById('line-picker-hint').classList.toggle('hidden', !on);
+        };
+        document.getElementById('line-picker').classList.remove('hidden');
+        document.getElementById('line-picker-title').textContent = 'Linien: ' + station.name;
+        document.getElementById('line-picker-title').focus();
+        document.getElementById('line-list').innerHTML = '<p class="hint"><span class="loader"></span> Linien werden geladen...</p>';
+        msgEl.innerHTML = '';
+        ready(false);
+        try {
+            let start = null;
+            for (let i = 0; i < 8; i++) {
+                start = await fetch('/api/stations/lines?id=' + encodeURIComponent(station.id));
+                if (start.status !== 429) break;
+                await collectLeftoverJob();
+                await sleep(1000);
+                if (gen !== pickerGen) return;
+            }
+            if (start.status === 429) throw new Error('Gerät ist beschäftigt, bitte gleich noch einmal versuchen');
+            if (!start.ok) throw new Error('Die Linien konnten nicht geladen werden');
+            // Collected even after "Abbrechen", like a search: see above.
+            const data = await pollJob(100);
+            if (gen !== pickerGen) return;
+            const lines = mergeLines(Array.isArray(data) ? data : [], station.lines, station.hidden);
+            if (!lines.length) {
+                document.getElementById('line-list').innerHTML = '<p class="hint">In der nächsten Stunde fährt hier nichts ab. Bitte später noch einmal versuchen.</p>';
+                return;
+            }
+            picker = { id: station.id, lines: lines };
+            renderLines();
+            ready(true);
+        } catch(e) {
+            if (gen !== pickerGen) return;
+            document.getElementById('line-list').innerHTML = '';
+            msgEl.innerHTML = '<div class="msg msg-error">' + escHtml(e.message || 'Fehler') + '</div>';
+        }
+    }
+
+    function renderLines() {
+        let html = '';
+        let product = null;
+        picker.lines.forEach((l, i) => {
+            if (l.product !== product) {
+                product = l.product;
+                html += '<h4>' + escHtml(PRODUCTS[product] || 'Weitere') + '</h4>';
+            }
+            html += '<label class="line-row"><input type="checkbox" data-line="' + i + '"' + (l.on ? ' checked' : '') + '><span>' +
+                escHtml(l.line) + (l.seen ? '' : ' <small>(fährt gerade nicht)</small>') + '</span></label>';
+            if (l.dirs.length) {
+                const off = l.dirs.filter(d => !d.on).length;
+                html += '<details class="line-dirs' + (l.on ? '' : ' hidden') + '"' + (off ? ' open' : '') + '><summary>' +
+                    l.dirs.length + (l.dirs.length === 1 ? ' Ziel' : ' Ziele') + '</summary>' +
+                    l.dirs.map((d, k) => '<label class="line-row"><input type="checkbox" data-line="' + i + '" data-dir="' + k + '"' +
+                        (d.on ? ' checked' : '') + '><span>' + escHtml(d.name) + '</span></label>').join('') + '</details>';
+            }
+        });
+        const list = document.getElementById('line-list');
+        list.innerHTML = html;
+        list.querySelectorAll('input').forEach(el => {
+            el.onchange = () => {
+                const l = picker.lines[el.dataset.line];
+                if (el.dataset.dir !== undefined) {
+                    l.dirs[el.dataset.dir].on = el.checked;
+                    return;
+                }
+                l.on = el.checked;
+                const dirs = el.closest('label').nextElementSibling;
+                if (dirs && dirs.matches('.line-dirs')) dirs.classList.toggle('hidden', !l.on);
+                updateToggleAll();
+            };
+        });
+        updateToggleAll();
+    }
+
+    function updateToggleAll() {
+        document.getElementById('line-toggle-all').textContent =
+            picker.lines.every(l => l.on) ? 'Alle abwählen' : 'Alle auswählen';
+    }
+
+    function toggleAllLines() {
+        const on = !picker.lines.every(l => l.on);
+        for (const l of picker.lines) l.on = on;
+        renderLines();
+    }
+
+    async function saveLines() {
+        const msgEl = document.getElementById('line-msg');
+        const fail = text => msgEl.innerHTML = '<div class="msg msg-error">' + escHtml(text) + '</div>';
+        if (!picker.lines.some(l => l.on)) {
+            fail('Bitte mindestens eine Linie auswählen.');
+            return;
+        }
+        const texts = filterTexts(picker.lines);
+        const gen = pickerGen;
+        try {
+            const r = await fetch('/api/stations/filter', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: 'id=' + encodeURIComponent(picker.id) + '&lines=' + encodeURIComponent(texts.lines) +
+                    '&hidden=' + encodeURIComponent(texts.hidden)
+            });
+            const data = await r.json().catch(() => ({}));
+            if (gen !== pickerGen) return;
+            if (!r.ok) {
+                fail(data.code === 'bad_filter'
+                    ? 'Das sind mehr Linien oder Ziele, als das Gerät speichern kann. Bitte weniger auswählen, oder alle.'
+                    : 'Speichern fehlgeschlagen.');
+                return;
+            }
+            closeLines();
+            document.getElementById('station-msg').innerHTML = '<div class="msg msg-success">Linien gespeichert.</div>';
+            setTimeout(() => document.getElementById('station-msg').innerHTML = '', 2500);
+            loadStatus();
+        } catch(e) {
+            fail('Verbindung zum Gerät verloren.');
+        }
     }
 
     let searchTimeout;
@@ -836,6 +1158,9 @@
             const names = list => list.map(x => typeof x === 'string' ? x : x.to).join(', ');
             const lines = [];
             if (data.matched && data.matched.length) lines.push('Übertragen: ' + names(data.matched) + '.');
+            if (data.matched && data.matched.length && (statusData.stations || []).some(s => s.lines || s.hidden)) {
+                lines.push('Bitte die gewählten Linien prüfen: Die neue Datenquelle nennt sie vielleicht anders.');
+            }
             if (data.unmatched && data.unmatched.length) {
                 lines.push('In dieser Datenquelle nicht gefunden: ' + names(data.unmatched) +
                     '. Sie bleiben gespeichert und erscheinen wieder, sobald die vorherige Quelle gewählt ist.');
@@ -862,6 +1187,7 @@
     }
 
     async function removeStation(id) {
+        if (picker && picker.id === id) closeLines();
         try {
             await fetch('/api/stations/remove', {
                 method: 'POST',
@@ -1169,12 +1495,14 @@
     const SCREEN_W = 128, SCREEN_H = 32;
     let previewBusy = false;
     let previewFailures = 0;
-    let displaySleeping = false;
 
     function updatePreviewNote() {
         document.getElementById('screen-preview-note').textContent =
             previewFailures >= 3 ? 'Die Vorschau ist gerade nicht verfügbar.'
-            : displaySleeping ? 'Nachtmodus: Die Anzeige ist gerade aus.'
+            : statusData.test_picture ? 'Live-Vorschau: Das Testbild läuft.'
+            : statusData.display_state === 'off' ? 'Die Anzeige ist ausgeschaltet.'
+            : statusData.display_state === 'night_off' ? 'Nachtmodus: Die Anzeige ist gerade aus.'
+            : statusData.display_state === 'dimmed' ? 'Live-Vorschau: Die Anzeige ist wegen des Nachtmodus gedimmt.'
             : 'Live-Vorschau: So sieht die Anzeige gerade aus.';
     }
 
@@ -1285,14 +1613,22 @@
             applyDeviceProvider(data, providerBefore);
             // Sleep settings
             fill('sleep-enabled', el => el.checked = !!data.sleep_enabled);
-            if (data.sleep_start !== undefined) fill('sleep-start', el => el.value = data.sleep_start);
-            if (data.sleep_end !== undefined) fill('sleep-end', el => el.value = data.sleep_end);
-            // One night mode request carries all three values. Until the
-            // device's values are in the controls, using one of them would
-            // send the page's defaults for the other two, so they stay locked.
-            for (const id of ['sleep-enabled', 'sleep-start', 'sleep-end']) {
-                document.getElementById(id).disabled = false;
+            fill('night-action', el => el.value = data.night_dim ? '1' : '0');
+            if (data.brightness_max) document.getElementById('night-brightness').max = data.brightness_max;
+            if (data.night_brightness) {
+                fill('night-brightness', el => {
+                    el.value = data.night_brightness;
+                    document.getElementById('night-brightness-val').textContent = data.night_brightness;
+                });
             }
+            showNights(data.sleep_days, data.sleep_start, data.sleep_end);
+            // One night mode request carries all of these values. Until the
+            // device's values are in the controls, using one of them would
+            // send the page's defaults for the others, so they stay locked.
+            for (const el of sleepControls()) el.disabled = false;
+            updateSleepControls();
+            // Display
+            fill('rotate-180', el => el.checked = !!data.rotate_180);
             // Transport filters
             document.querySelectorAll('.filter-toggle[data-filter]').forEach(label => {
                 const key = 'filter_' + label.dataset.filter;
@@ -1370,27 +1706,93 @@
         }
     }
 
+    // ===== Night mode =====
+    // Listed from Monday; the device counts from Sunday (0).
+    const DAYS = [[1, 'Montag'], [2, 'Dienstag'], [3, 'Mittwoch'], [4, 'Donnerstag'],
+                  [5, 'Freitag'], [6, 'Samstag'], [0, 'Sonntag']];
+    const byId = id => document.getElementById(id);
+    const sleepControls = () => [
+        ...['sleep-enabled', 'night-action', 'night-brightness', 'sleep-per-day', 'sleep-start', 'sleep-end'].map(byId),
+        ...document.querySelectorAll('#sleep-days input, #sleep-days select')
+    ];
+
     function initSleepSelects() {
-        const startSel = document.getElementById('sleep-start');
-        const endSel = document.getElementById('sleep-end');
-        for (let h = 0; h < 24; h++) {
-            const label = String(h).padStart(2, '0') + ':00';
-            startSel.innerHTML += '<option value="' + h + '">' + label + '</option>';
-            endSel.innerHTML += '<option value="' + h + '">' + label + '</option>';
-        }
-        startSel.value = 22;
-        endSel.value = 6;
+        const hours = [];
+        for (let h = 0; h < 24; h++) hours.push('<option value="' + h + '">' + String(h).padStart(2, '0') + ':00</option>');
+        const options = hours.join('');
+        byId('sleep-start').innerHTML = byId('sleep-end').innerHTML = options;
+        byId('sleep-days').innerHTML = DAYS.map(([d, name]) =>
+            '<div class="sleep-day"><label class="check-row"><input type="checkbox" id="night-on-' + d + '" disabled checked><span>' + name + '</span></label>' +
+            '<select id="night-start-' + d + '" class="select" aria-label="' + name + ' von" disabled>' + options + '</select>' +
+            '<select id="night-end-' + d + '" class="select" aria-label="' + name + ' bis" disabled>' + options + '</select></div>'
+        ).join('');
+        byId('sleep-days').addEventListener('change', saveSleepSettings);
+        setNights([0, 1, 2, 3, 4, 5, 6].map(() => ({ on: true, start: 22, end: 6 })));
+        updateSleepControls();
     }
 
-    async function saveSleepSettings() {
-        const enabled = document.getElementById('sleep-enabled').checked ? '1' : '0';
-        const start = document.getElementById('sleep-start').value;
-        const end = document.getElementById('sleep-end').value;
+    function setNights(nights) {
+        nights.forEach((n, d) => {
+            byId('night-on-' + d).checked = n.on;
+            byId('night-start-' + d).value = n.start;
+            byId('night-end-' + d).value = n.end;
+        });
+        const first = nights.find(n => n.on) || nights[1];
+        byId('sleep-start').value = first.start;
+        byId('sleep-end').value = first.end;
+    }
+
+    // `days`: "22-6,-,..." from Sunday on, "-" for no night (sleep_days).
+    // All of these controls go together: once one was used, they stay.
+    function showNights(days, start, end) {
+        const group = sleepControls().slice(3);
+        if (group.some(el => touched.has(el))) return;
+        const parts = String(days || '').split(',');
+        const nights = [0, 1, 2, 3, 4, 5, 6].map(d => {
+            const m = /^(\d+)-(\d+)$/.exec(parts[d] || '');
+            return m ? { on: true, start: +m[1], end: +m[2] }
+                     : { on: parts[d] !== '-', start: start === undefined ? 22 : start, end: end === undefined ? 6 : end };
+        });
+        byId('sleep-per-day').checked = nights.some(n =>
+            n.on !== nights[0].on || n.start !== nights[0].start || n.end !== nights[0].end) || !nights[0].on;
+        setNights(nights);
+    }
+
+    // Only the controls that matter for what is chosen are shown.
+    function updateSleepControls() {
+        const perDay = byId('sleep-per-day').checked;
+        byId('sleep-times').classList.toggle('hidden', perDay);
+        byId('sleep-days').classList.toggle('hidden', !perDay);
+        const dim = byId('night-action').value === '1';
+        byId('night-brightness-row').classList.toggle('hidden', !dim);
+        for (const [d] of DAYS) {
+            const on = byId('night-on-' + d).checked;
+            for (const id of ['night-start-', 'night-end-']) byId(id + d).style.visibility = on ? '' : 'hidden';
+        }
+        byId('sleep-hint').textContent =
+            (perDay ? 'Die Nacht beginnt am genannten Tag und reicht bis in den nächsten Morgen. ' : '') +
+            (dim ? 'Im angegebenen Zeitraum ist die Anzeige dunkler, aber nie heller als tagsüber.'
+                 : 'Anzeige und Datenabfrage pausieren im angegebenen Zeitraum. Diese Seite bleibt erreichbar.');
+    }
+
+    function nightPlanText() {
+        const perDay = byId('sleep-per-day').checked;
+        return [0, 1, 2, 3, 4, 5, 6].map(d => !perDay ? byId('sleep-start').value + '-' + byId('sleep-end').value
+            : byId('night-on-' + d).checked ? byId('night-start-' + d).value + '-' + byId('night-end-' + d).value
+            : '-').join(',');
+    }
+
+    async function saveSleepSettings(event) {
+        // Going over to a night per day starts from the common times.
+        if (event && event.target === byId('sleep-per-day') && event.target.checked) {
+            const common = { on: true, start: byId('sleep-start').value, end: byId('sleep-end').value };
+            setNights([0, 1, 2, 3, 4, 5, 6].map(() => common));
+        }
+        updateSleepControls();
         const msgEl = document.getElementById('sleep-msg');
-        // The request carries all three values, whichever control was used:
-        // from here on all three count as set by the person.
-        const controls = ['sleep-enabled', 'sleep-start', 'sleep-end']
-            .map(id => document.getElementById(id));
+        // The request carries all values, whichever control was used: from
+        // here on all of them count as set by the person.
+        const controls = sleepControls();
         for (const el of controls) {
             touched.add(el);
             lastUse.set(el, ++uses);
@@ -1401,7 +1803,10 @@
             const res = await fetch('/api/settings', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'sleep_enabled=' + enabled + '&sleep_start=' + start + '&sleep_end=' + end
+                body: 'sleep_enabled=' + (byId('sleep-enabled').checked ? '1' : '0') +
+                    '&sleep_days=' + encodeURIComponent(nightPlanText()) +
+                    '&night_dim=' + byId('night-action').value +
+                    '&night_brightness=' + byId('night-brightness').value
             });
             const data = await res.json();
             saved = !!data.ok;

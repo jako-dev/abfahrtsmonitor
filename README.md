@@ -47,6 +47,9 @@ The user interface is in German. Inspired by
   - [Flashing](#flashing)
   - [First-time setup](#first-time-setup)
   - [Settings](#settings)
+  - [Lines and destinations](#lines-and-destinations)
+  - [Buttons](#buttons)
+  - [Controlling the display from Home Assistant](#controlling-the-display-from-home-assistant)
   - [Firmware updates](#firmware-updates)
 - [Project structure](#project-structure)
 - [Troubleshooting](#troubleshooting)
@@ -437,7 +440,8 @@ printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
   ten modelled on the departure displays of other networks, from Rhine-Ruhr
   and Hamburg to München and London (see [Display designs](#display-designs))
 - Up to **five stations**, merged into one list sorted by departure time, each
-  with its own walk time
+  with its own walk time and, if you like, only the **lines and destinations**
+  you pick (see [Lines and destinations](#lines-and-destinations))
 - Data from **BVG, VBB or Transitous**. BVG and VBB cover Berlin and
   Brandenburg and are asked every 30 seconds; Transitous covers stops across
   Europe and is asked every two minutes. Between two requests the display
@@ -446,19 +450,28 @@ printable enclosure (OpenSCAD source, STL and 3MF files, parts list) lives in
   together reach (see [Data sources of the display](#data-sources-of-the-display))
 - The same transport filters as the web app
 - **Setup without a computer**: on first start the device opens its own WiFi
-  network with a captive portal for entering WiFi credentials
+  network with a captive portal for entering WiFi credentials, and shows a
+  **QR code** that joins it
 - Configuration page in the local network at `http://abfahrtsmonitor.local`
   (mDNS) or the device's IP address
-- Adjustable brightness and a **night mode** that switches the display and the
-  polling off between two full hours (German local time, fixed)
+- Adjustable brightness and a **night mode** that dims the display or switches
+  it and the polling off, between two full hours that can differ from one
+  weekday to the next (German local time, fixed)
+- **Buttons on the device**: display on and off, brightness (see
+  [Buttons](#buttons))
+- An empty display **says why**: no WiFi, no station, the source does not
+  answer, or simply no departures
 - **Keeps the last good data**: a failed poll leaves the previous departures
   on screen. A blinking dot in the bottom right corner means no poll has
   succeeded for more than five minutes
+- A **test picture** and a setting that turns the picture by 180°, for a
+  freshly wired panel
 - **Firmware updates over WiFi**, from a GitHub release or by uploading a
   `.bin` file (see [Firmware updates](#firmware-updates))
 - Watchdog that reboots the device if it hangs for 60 seconds
-- Factory reset from the configuration page or by holding a button on the
-  board for five seconds (DOWN on the MatrixPortal S3, BOOT on the DevKit)
+- Factory reset from the configuration page or with the buttons on the board,
+  held for five seconds (UP and DOWN together on the MatrixPortal S3, BOOT on
+  the DevKit)
 - Password protection for the configuration page, set up together with the
   WiFi; requests from other websites and under foreign host names are refused
 
@@ -555,7 +568,7 @@ replaced:
   digits, and a long weekday is shortened (`Do, 31.12.26`).
 - `vgf` writes everything in capitals, `hochbahn` only the destination of the first train; both write `SS` for `ß` there.
 - Without the time from the internet the device fetches no departures, and
-  every design shows `Warte auf Daten...`, also those with a clock.
+  every design shows `Warte auf die Uhrzeit...`, also those with a clock.
 - The line colours of `mvg` are München's for U1 to U8, and every other line
   there has the colour of its kind of vehicle. Those of `sbahn_berlin` are
   Berlin's. Both write the line in white as their originals do, and in black
@@ -566,7 +579,7 @@ replaced:
   1.3 A at full brightness: about as much as `led_matrix` or a little more,
   and more than most designs on a dark panel. The reference power supply
   covers that with room to spare.
-- Status texts ("Warte auf Daten...") stand on a dark panel in the design's
+- Status texts ("Zurzeit keine Abfahrten") stand on a dark panel in the design's
   text colour.
 
 The pictures above are drawn by the firmware's own code, compiled for the
@@ -587,9 +600,9 @@ needs a C++ compiler (`g++` or `clang++`) and the Python package Pillow.
 **Boards.** The firmware is built once per board, and each build only fits
 its own board:
 
-| Board | Build target | Panel connection | Reset button |
-|-------|--------------|------------------|--------------|
-| [Adafruit MatrixPortal S3](https://www.adafruit.com/product/5778) (ESP32-S3, 8 MB flash) | `matrixportal-s3` | Plugs into the panel's HUB75 socket, or sits on a ribbon cable | DOWN |
+| Board | Build target | Panel connection | Buttons |
+|-------|--------------|------------------|---------|
+| [Adafruit MatrixPortal S3](https://www.adafruit.com/product/5778) (ESP32-S3, 8 MB flash) | `matrixportal-s3` | Plugs into the panel's HUB75 socket, or sits on a ribbon cable | UP, DOWN |
 | ESP32 DevKit V1 (30-pin) or any other ESP32-WROOM-32 board | `esp32dev` | Jumper wires, see [Wiring](#wiring) | BOOT |
 
 The build target is also the board's name in the update files
@@ -636,8 +649,9 @@ the update path are unit tested, but **it has not run on a board yet**.
 Both boards drive the same chain: the board feeds the **input** of the first
 panel, a ribbon cable goes from that panel's output to the input of the
 second. Seen from the front, the panel at the board is the **right** one. If
-the display has to hang upside down, build with `-DPANEL_ROTATE_180` (add it
-to `build_flags` in `esp32/platformio.ini`).
+the display has to hang upside down, tick *Bild um 180° drehen* on the
+configuration page. (`-DPANEL_ROTATE_180` in the `build_flags` of
+`esp32/platformio.ini` makes that the default of a fresh device.)
 
 **Adafruit MatrixPortal S3.** Plug the board into the HUB75 input of the
 first panel, or connect the two with a 16-pin ribbon cable (as the printed
@@ -730,16 +744,20 @@ Firmware** workflow, which keeps the images of both boards
 ### First-time setup
 
 1. Power on. The device opens the WiFi network **"Abfahrtsmonitor"** (no
-   password) and the panel shows the network name and IP address.
-2. Connect with a phone or laptop. The captive portal opens.
+   password) and the panel shows a QR code, the network name and the IP
+   address.
+2. Point a phone's camera at the code, or connect by hand. The captive portal
+   opens.
 3. Enter your WiFi credentials and choose a **device password** (at least 8
    characters). The device restarts and joins your network.
 4. Open `http://abfahrtsmonitor.local` or the device's IP address and sign in
    with user `admin` and the device password.
 5. Search for stations and add them. The panel starts showing departures.
+   Until there is a station it shows a QR code with the page's address.
 
 If the device cannot join the saved network within 15 seconds of starting, it
-falls back to the setup network.
+falls back to the setup network. The panel then names the network it is
+looking for in turn with the QR code.
 
 ### Settings
 
@@ -750,6 +768,7 @@ phone, two on a tablet or a phone held sideways, three on a desktop.
 | Setting | Options |
 |---------|---------|
 | Stations | Up to 5; search by name, walk time 0–30 min per station |
+| Lines | Per station: all, or the lines and destinations you tick (see [below](#lines-and-destinations)) |
 | Data source | BVG, VBB or Transitous. After a change the saved stations are looked up in the new source |
 | Number of departures | 3, 6, 9, 12 or 15 per station. With a single station, the four rows of `vrr` need 6 or more |
 | Scrolling | On/off (off by default, showing the next two to four depending on the design), step time 1.5–8 s |
@@ -758,10 +777,60 @@ phone, two on a tablet or a phone held sideways, three on a desktop.
 | Blinking | Optional: the row of a vehicle that is leaving blinks |
 | Brightness | 5–230 (capped so two panels stay below 5 A, see `MAX_BRIGHTNESS` in `config.h`). On the MatrixPortal S3 the steps are coarser, see [Components](#components) |
 | Transport filters | Per type, same set as the web app |
-| Night mode | Display and polling off between two full hours |
+| Night mode | Between two full hours: display and polling off, or display dimmed to a brightness of its own. The same hours every day, or a night per weekday |
+| Display on/off | Switches the display and the polling off until it is switched on again. Switched on during the night it stays lit until the morning. Not stored: after a power cut the display is on |
+| Picture | Turned by 180° for a display that hangs upside down; a test picture that names the two panels and lights every LED in red, green, blue and white |
 | Security | Password for the configuration page (HTTP Basic Auth, user `admin`), chosen during setup |
 | Firmware | Check for a release, install it, or upload the `.bin` for this board |
 | Factory reset | Wipes all settings, including WiFi credentials |
+
+### Lines and destinations
+
+*Linien* next to a saved station lists what leaves there within the next
+hour. Untick what the display should not show.
+
+- **Lines are chosen, destinations are left out.** Once some lines are
+  unticked, only the ticked ones appear. A destination appears unless it was
+  unticked, so that a train that ends short of its usual terminus still shows
+  up.
+- A line that does not run at the moment is not on the list. Night lines are
+  best picked at night. What was picked before stays on the list either way.
+- The station then asks for up to 100 departures of the next hour (60 from
+  Transitous) and keeps the ones you picked. At a very busy stop a line that
+  runs once an hour can still be missing.
+- The [transport filters](#settings) apply on top, for all stations.
+- After a change of source the choice is kept, but the new source may spell a
+  line differently. The page reminds you to check.
+
+### Buttons
+
+| | MatrixPortal S3 | ESP32 DevKit |
+|---|---|---|
+| Display on or off | tap UP | tap BOOT |
+| Next brightness (100, 65, 35, 17, 7 %) | tap DOWN | configuration page only |
+| Factory reset | hold UP and DOWN for five seconds | hold BOOT for five seconds |
+
+While the reset is held the display counts down; letting go cancels it. In a
+dimmed night, DOWN changes the brightness of the night. While the device
+waits for a departure service it answers a tap a second or two later.
+
+### Controlling the display from Home Assistant
+
+The integration
+[homeassistant-bvg-display](https://github.com/jako-dev/homeassistant-bvg-display)
+(1.13.0 or newer) adds the display as a device: switch it on and off, dim it,
+change the design and the LED colour, switch the night mode, and see the WiFi
+signal. It talks to the display directly, with its address and the device
+password. So a motion sensor can light the display, or leaving home can
+switch it off.
+
+The same goes for scripts, with the user `admin` and the device password:
+
+```bash
+curl -u admin:PASSWORD http://abfahrtsmonitor.local/api/settings          # everything there is to set
+curl -u admin:PASSWORD -d display_on=0 http://abfahrtsmonitor.local/api/settings
+curl -u admin:PASSWORD -d brightness=40 -d style=bvg_platform http://abfahrtsmonitor.local/api/settings
+```
 
 ### Data sources of the display
 
@@ -925,7 +994,7 @@ abfahrtsmonitor/
 │   ├── partitions/         # Flash layout of the MatrixPortal S3 build
 │   ├── src/
 │   │   ├── main.cpp        # Firmware (WiFi, API, LED, web server, OTA)
-│   │   ├── board.h         # What differs between the boards: pins, panel driver, button, board ID
+│   │   ├── board.h         # What differs between the boards: pins, panel driver, buttons, board ID
 │   │   ├── config.h        # Constants shared by all boards
 │   │   ├── panel.h         # The LED panel behind one interface ...
 │   │   ├── panel_*.cpp     # ... and one implementation per panel library
@@ -935,8 +1004,8 @@ abfahrtsmonitor/
 │   ├── web/
 │   │   └── portal.html     # The configuration page, embedded at build time
 │   ├── lib/
-│   │   ├── core/           # Pure helpers (time, versions, request checks, which board an image is for) with no Arduino dependency
-│   │   ├── display/        # The display designs: fonts, layouts, colours; no Arduino dependency
+│   │   ├── core/           # Pure helpers (time, night plan, buttons, versions, request checks, which board an image is for) with no Arduino dependency
+│   │   ├── display/        # The display designs: fonts, layouts, colours, QR codes; no Arduino dependency
 │   │   ├── transit/        # Departure sources: BVG/VBB and Transitous requests and parsing
 │   │   └── fwverify/       # Signature check for updates (mbedTLS only)
 │   ├── tools/              # Helper scripts for the release workflow (signing key, board check of built images)
@@ -946,7 +1015,7 @@ abfahrtsmonitor/
 │       ├── test_display/   # ... of the display designs
 │       └── test_transit/   # ... of the departure sources, against recorded API answers
 ├── tests/
-│   └── web/                # Node tests for the web app: node --test "tests/web/*.test.js"
+│   └── web/                # Node tests for the web app and the line picker of the configuration page: node --test "tests/web/*.test.js"
 └── .github/
     ├── dependabot.yml          # Keeps the GitHub Actions current
     ├── scripts/
@@ -980,17 +1049,22 @@ declared in `esp32/platformio.ini`.
 
 | Problem | What to check |
 |---------|---------------|
-| Panel stays dark | 5 V power; shared GND with the board; night mode; panel driver chip (see [Components](#components)); whether the panel driver started: the serial monitor says so at start, and so does `panel_started` in `http://abfahrtsmonitor.local/api/status` |
+| Panel stays dark | 5 V power; shared GND with the board; night mode; switched off with the button or on the page; panel driver chip (see [Components](#components)); whether the panel driver started: the serial monitor says so at start, and so does `panel_started` in `http://abfahrtsmonitor.local/api/status` |
+| Not sure whether the panels are wired correctly | *Testbild zeigen* on the configuration page, also before the device is on your WiFi. It names the left and the right panel and lights every LED in each colour |
 | Left and right half of the picture are swapped | The panels are chained in the other order: the board belongs on the right-hand panel, seen from the front |
 | WiFi keeps dropping on a MatrixPortal S3 | Make sure the build uses Protomatter (the default): `panel_driver` in `http://abfahrtsmonitor.local/api/status` and the serial monitor name the driver. See [Components](#components) |
 | Garbled display | HUB75 wiring, loose jumpers |
-| "Warte auf Daten..." does not go away | No station added, no internet, or the data source is down. The serial monitor shows the HTTP status |
+| "Kein WLAN, suche weiter" | The network named below it is out of reach. The device keeps trying |
+| "Warte auf die Uhrzeit..." does not go away | The device is on the WiFi but gets no time from the internet (`pool.ntp.org`, UDP port 123) |
+| "Fahrplan antwortet nicht" | The data source is down or there is no internet. The serial monitor shows the HTTP status |
+| "Zurzeit keine Abfahrten" although something leaves | Check the station's lines, the transport filters and the walk time |
+| A phone does not read the QR code | Go further away, dim the display, or join the network by hand: the name stands next to the code |
 | Blinking dot in the bottom right corner | No successful poll for more than five minutes. Check WiFi and internet |
 | Device shows the setup network after a power cut | It could not reach the WiFi within 15 seconds of starting (router still booting). It retries every 30 seconds and returns to normal on its own; retries pause while a phone is connected to the setup network |
-| No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold the reset button (DOWN on the MatrixPortal S3, BOOT on the DevKit) for five seconds to reset it |
+| No WiFi network "Abfahrtsmonitor" | The device has joined a saved WiFi. Hold UP and DOWN together on the MatrixPortal S3, or BOOT on the DevKit, for five seconds to reset it |
 | Upload fails when flashing | DevKit: hold BOOT when the upload starts; lower `upload_speed` in `platformio.ini`. MatrixPortal S3: hold BOOT, press RESET, release BOOT, then upload and press RESET afterwards |
 | Destination looks wrong | The `led_matrix` design has capitals only and folds umlauts to ASCII (ä→a, ö→o, ü→u, ß→s) because its 4×7 font has no accented glyphs; `kvb` and `mvg` draw the line's name in that font too. Every other design shows lower case and umlauts, except that `vgf`, and `hochbahn` for the first train's destination, use capitals as on their originals. Other accented letters are folded to their base letter in every design (é→e, ł→l); other scripts (Greek, Cyrillic) show as `?`. Destinations that do not fit are shortened and end in a dot |
-| Preview on the configuration page stays black or stops | Night mode is active (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
+| Preview on the configuration page stays black or stops | Night mode is active or the display is switched off (the page says so). If the page says the preview is not available, the device is short of memory or busy for a moment; the preview catches up on its own |
 | A station is marked *Andere Datenquelle* | It was saved with another data source and is not shown. Click *Stationen übertragen*, or search for it again |
 | A station is marked *Kennung veraltet* | Transitous renamed the dataset the station's ID came from. The display keeps working by the station's position; *Stationen übertragen* fetches the new ID |
 | No delays shown | Two designs mark a delay: `led_matrix` (red minutes when more than two minutes late) and `db` (the next train only: the new time in a white box from one minute late). The others show the real-time minutes without a mark. On Transitous the feed for that operator may carry no real time: in Berlin, use BVG or VBB |
@@ -1015,7 +1089,7 @@ into a public `config.json`.
   card. A device that was set up with firmware older than this behaviour has
   no password until one is set there. After five wrong passwords in quick
   succession the device refuses logins for 30 seconds. There is no recovery for a lost
-  password short of a factory reset (hold the reset button for five seconds).
+  password short of a factory reset (see [Buttons](#buttons)).
 - The device only answers requests addressed to **its own IP address or
   `abfahrtsmonitor.local`**, and refuses changes that another website tries to
   send through your browser. If you put it behind a reverse proxy under a

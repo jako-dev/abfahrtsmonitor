@@ -60,6 +60,9 @@ jobs:
         run: pio test -e native
         working-directory: esp32
 
+      - name: Unit tests (configuration page)
+        run: node --test tests/web/portal.test.js
+
       - name: Stamp firmware version from the release tag
         if: github.event_name == 'release'
         env:
