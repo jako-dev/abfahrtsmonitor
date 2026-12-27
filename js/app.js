@@ -36,6 +36,7 @@
     // never meet a control that has just come up under the finger.
     const KIOSK_REVEAL_DELAY_MS = KIOSK_DOUBLE_TAP_MS + 50;
     const KIOSK_REVEAL_GRACE_MS = 300;  // What kiosk mode has only just moved under the finger was not aimed at: taps are ignored this long
+    const KIOSK_PAINT_FALLBACK_MS = 1500; // Take the moved page as painted anyway if no frame ever reports it
     const KIOSK_EXIT_FALLBACK_MS = 300; // Leave kiosk mode anyway if the double tap's click never comes
     // The API's own maximum. Anything lower and a busy viewport comes back as
     // an arbitrary subset that differs on every poll — which looked like
@@ -104,7 +105,8 @@
     let kioskOpenTimer = null;      // Kiosk mode: what a click would open waits here (openUnlessLeavingKiosk)
     let kioskExitTimer = null;      // A double tap was seen; kiosk mode ends with its click (leaveKioskWithClick)
     let swallowClickUntil = 0;      // …and that click is dropped: until then, the next click does nothing
-    let kioskMovedAt = -Infinity;   // When kiosk mode last changed the page by itself (kioskPageMoved)
+    let kioskMovedAt = -Infinity;   // When kiosk mode last changed the page by itself; Infinity until that is on screen (kioskPageMoved)
+    let kioskMoves = 0;             // Counts those changes, so a late frame of an older one is ignored
     let kioskTouchStartedAt = 0;    // When the finger of the current tap came down
     let mapHasRoutes = false;
     // The box the vehicles on screen were actually fetched for. Panning away
@@ -735,7 +737,10 @@
             const card = target.closest('.journey-card[data-index]');
             if (card) showJourneyOnMap(parseInt(card.dataset.index, 10));
         };
-        dom.journeyResults.addEventListener('click', (e) => openUnlessLeavingKiosk(() => openJourney(e.target)));
+        dom.journeyResults.addEventListener('click', (e) => {
+            const card = e.target.closest('.journey-card[data-index]');
+            if (card) openUnlessLeavingKiosk(() => openJourney(card));
+        });
         dom.journeyResults.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' || e.key === ' ') {
                 if (e.target.closest('.journey-card[data-index]')) {
@@ -951,8 +956,9 @@
             clearTimeout(kioskOpenTimer);
             // Kiosk mode has just moved the page (see kioskPageMoved). A
             // finger never gets this far, its tap ends at touchend below;
-            // this is for a mouse or a pen.
-            if (performance.now() - kioskMovedAt < KIOSK_REVEAL_GRACE_MS &&
+            // this is for a mouse or a pen. A click without a press (detail
+            // 0) is the keyboard's: it goes to the focus, wherever that is.
+            if (e.detail !== 0 && performance.now() - kioskMovedAt < KIOSK_REVEAL_GRACE_MS &&
                 e.target instanceof Element && !e.target.closest('#settings-panel')) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
@@ -986,12 +992,10 @@
         // A mouse or trackpad on a device whose own pointer is the finger (a
         // tablet with a trackpad attached). The stylesheet shows the controls
         // on hover only where hover is the main input, so here moving the
-        // mouse brings them back, at once: a move is not a press. The query
-        // is the one styles.css hides the controls with.
-        const touchFirst = window.matchMedia ? window.matchMedia('(hover: none), (pointer: coarse)') : null;
+        // mouse brings them back, at once: a move is not a press.
         let lastMouseReveal = 0;
         document.addEventListener('pointermove', (e) => {
-            if (!state.kioskMode || e.pointerType !== 'mouse' || !touchFirst || !touchFirst.matches) return;
+            if (!state.kioskMode || e.pointerType !== 'mouse' || !isTouchFirst()) return;
             if (e.timeStamp - lastMouseReveal < 1000 && document.body.classList.contains('kiosk-reveal')) return;
             lastMouseReveal = e.timeStamp;
             revealKioskControls(true);
@@ -2920,6 +2924,7 @@
         clearTimeout(kioskOpenTimer);
         clearTimeout(kioskExitTimer);
         kioskExitTimer = null;
+        kioskMovedAt = -Infinity;
         document.body.classList.remove('kiosk-mode', 'kiosk-reveal');
         dom.kioskToggle.checked = false;
         saveState();
@@ -2957,8 +2962,21 @@
 
     function setKioskReveal(on) {
         if (document.body.classList.contains('kiosk-reveal') === on) return;
+        // A focused control keeps them all on screen, with or without the
+        // class. Asked with the stylesheet's own selector, which an older
+        // browser does not know: there the rule is void too, and asking throws.
+        const focusRule = '.display-header:has(:focus-visible)';
+        const shownByFocus = !!window.CSS && CSS.supports(`selector(${focusRule})`) &&
+            document.querySelector(focusRule) !== null;
         document.body.classList.toggle('kiosk-reveal', on);
-        kioskPageMoved();
+        // Controls that go leave a gap to close only where they gave up their
+        // place before. Everywhere else they fade out and nothing moves.
+        if (!shownByFocus && (on || isTouchFirst())) kioskPageMoved();
+    }
+
+    /** The query styles.css takes the resting kiosk controls out of the layout with. */
+    function isTouchFirst() {
+        return !!window.matchMedia && window.matchMedia('(hover: none), (pointer: coarse)').matches;
     }
 
     /**
@@ -2968,10 +2986,18 @@
      * that is under way just then was aimed at what lay there before, and
      * must not go to whatever has moved under the finger. So for a moment
      * after each such change, taps do nothing (the touchend and click
-     * listeners in setupEventListeners).
+     * listeners in setupEventListeners). That moment starts when the change
+     * is on the screen, in the second frame from here: a slow tablet takes
+     * longer than the moment itself to paint the map view.
      */
     function kioskPageMoved() {
-        kioskMovedAt = performance.now();
+        kioskMovedAt = Infinity;
+        const move = ++kioskMoves;
+        const painted = () => {
+            if (move === kioskMoves && kioskMovedAt === Infinity) kioskMovedAt = performance.now();
+        };
+        requestAnimationFrame(() => requestAnimationFrame(painted));
+        setTimeout(painted, KIOSK_PAINT_FALLBACK_MS);
     }
 
     /**
