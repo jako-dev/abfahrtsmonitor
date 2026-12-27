@@ -8,7 +8,8 @@ namespace {
 
 // One byte per column, bit 0 is the top row.
 
-// Narrow font, ASCII 32..90.
+// Narrow font, ASCII 32..90. Its "M" and "W" are not in here: three strokes do
+// not fit into four columns, so plainShapeOf() takes those two from the wide font.
 const int kNarrowColumns = 4;
 const uint8_t kNarrowFont[][kNarrowColumns] = {
     {0x00, 0x00, 0x00, 0x00},  // Space
@@ -56,8 +57,8 @@ const uint8_t kNarrowFont[][kNarrowColumns] = {
     {0x20, 0x40, 0x41, 0x3F},  // J
     {0x7F, 0x08, 0x14, 0x63},  // K
     {0x7F, 0x40, 0x40, 0x40},  // L
-    {0x7F, 0x06, 0x06, 0x7F},  // M
-    {0x7F, 0x04, 0x08, 0x7F},  // N
+    {0x00, 0x00, 0x00, 0x00},  // M, see above
+    {0x7F, 0x06, 0x18, 0x7F},  // N, steep, or it reads as an "H"
     {0x3E, 0x41, 0x41, 0x3E},  // O
     {0x7F, 0x09, 0x09, 0x06},  // P
     {0x3E, 0x41, 0x21, 0x5E},  // Q
@@ -66,7 +67,7 @@ const uint8_t kNarrowFont[][kNarrowColumns] = {
     {0x01, 0x7F, 0x01, 0x01},  // T
     {0x3F, 0x40, 0x40, 0x3F},  // U
     {0x1F, 0x60, 0x60, 0x1F},  // V
-    {0x7F, 0x30, 0x30, 0x7F},  // W
+    {0x00, 0x00, 0x00, 0x00},  // W, see above
     {0x63, 0x14, 0x14, 0x63},  // X
     {0x07, 0x78, 0x08, 0x07},  // Y
     {0x61, 0x51, 0x49, 0x47},  // Z
@@ -176,6 +177,21 @@ const int kWideFirst = 32;
 const int kWideCount = (int)(sizeof(kWideFont) / sizeof(kWideFont[0]));
 static_assert(kWideCount == 91, "wide font covers ASCII 32..122");
 
+// The bold letters that are drawn by hand. Bold is a glyph drawn twice, one
+// LED apart, which fills the gaps between the three strokes of these: an "m"
+// became an "n" and a "W" a block. With gaps they need two LEDs more.
+const int kBoldColumns = 8;
+struct BoldGlyph {
+    char letter;
+    uint8_t columns[kBoldColumns];
+};
+const BoldGlyph kWideBoldGlyphs[] = {
+    {'M', {0x7F, 0x7F, 0x06, 0x0C, 0x0C, 0x06, 0x7F, 0x7F}},
+    {'W', {0x3F, 0x7F, 0x60, 0x3C, 0x3C, 0x60, 0x7F, 0x3F}},
+    {'m', {0x7C, 0x7C, 0x04, 0x3C, 0x3C, 0x04, 0x7C, 0x78}},
+    {'w', {0x3C, 0x7C, 0x60, 0x38, 0x38, 0x60, 0x7C, 0x3C}},
+};
+
 // The umlauts of the wide font, in the order of kGlyphAe..kGlyphEszett.
 const uint8_t kWideUmlauts[][kWideColumns] = {
     {0x7D, 0x12, 0x12, 0x12, 0x7D},  // Ä
@@ -220,15 +236,19 @@ inline int scaleOf(TextStyle style) { return style.scale == 2 ? 2 : 1; }
 struct Shape {
     const uint8_t* columns;  // nullptr: nothing to draw, just leave the width blank
     int width;               // in font pixels, before scaling
+    // Bold: how much further right the glyph is drawn a second time, in LEDs.
+    // 0 is not bold, or drawn bold by hand.
+    int smear;
 };
 
-Shape shapeOf(Glyph g, Font font) {
+Shape plainShapeOf(Glyph g, Font font) {
     if (font == Font::Narrow) {
         if (g >= kGlyphAe && g < kGlyphAe + kUmlautCount) g = (Glyph)kUmlautBase[g - kGlyphAe];
         if (g >= 'a' && g <= 'z') g = (Glyph)(g - 'a' + 'A');
+        if (g == 'M' || g == 'W') return {kWideFont[g - kWideFirst], kWideColumns, 0};
         const int idx = (int)g - kNarrowFirst;
-        if (idx < 0 || idx >= kNarrowCount) return {nullptr, kNarrowColumns};
-        return {kNarrowFont[idx], kNarrowColumns};
+        if (idx < 0 || idx >= kNarrowCount) return {nullptr, kNarrowColumns, 0};
+        return {kNarrowFont[idx], kNarrowColumns, 0};
     }
 
     const uint8_t* columns = nullptr;
@@ -238,14 +258,14 @@ Shape shapeOf(Glyph g, Font font) {
         const int idx = (int)g - kWideFirst;
         if (idx >= 0 && idx < kWideCount) columns = kWideFont[idx];
     }
-    if (!columns) return {nullptr, kWideSpace};
+    if (!columns) return {nullptr, kWideSpace, 0};
 
     // Proportional: drop the empty columns left and right of the glyph.
     int first = 0, last = kWideColumns - 1;
     while (first <= last && columns[first] == 0) first++;
     while (last >= first && columns[last] == 0) last--;
-    if (first > last) return {nullptr, kWideSpace};  // a space
-    return {columns + first, last - first + 1};
+    if (first > last) return {nullptr, kWideSpace, 0};  // a space
+    return {columns + first, last - first + 1, 0};
 }
 
 inline bool lit(const Shape& shape, int c, int r) {
@@ -261,19 +281,27 @@ inline Glyph styled(Glyph g, TextStyle style) {
     return g;
 }
 
-// How much wider than its shape a glyph is drawn.
-inline int boldOf(TextStyle style) { return style.bold ? 1 : 0; }
+Shape shapeOf(Glyph g, TextStyle style) {
+    g = styled(g, style);
+    if (style.bold && style.font == Font::Wide && scaleOf(style) == 1) {
+        for (const BoldGlyph& bold : kWideBoldGlyphs) {
+            if (g == (Glyph)bold.letter) return {bold.columns, kBoldColumns, 0};
+        }
+    }
+    Shape shape = plainShapeOf(g, style.font);
+    if (style.bold) shape.smear = 1;
+    return shape;
+}
 
 int drawGlyphOnce(Frame& frame, const Shape& shape, int x, int y, Color color, int scale);
 
 // Draws one glyph and returns its width in LEDs.
 int drawGlyph(Frame& frame, Glyph g, int x, int y, Color color, TextStyle style) {
-    const Shape shape = shapeOf(styled(g, style), style.font);
+    const Shape shape = shapeOf(g, style);
     const int scale = scaleOf(style);
-    if (!shape.columns) return shape.width * scale + boldOf(style);
-    // Bold: the same glyph once more, one LED further right.
-    if (style.bold) drawGlyphOnce(frame, shape, x + 1, y, color, scale);
-    return drawGlyphOnce(frame, shape, x, y, color, scale) + boldOf(style);
+    if (!shape.columns) return shape.width * scale + shape.smear;
+    if (shape.smear) drawGlyphOnce(frame, shape, x + shape.smear, y, color, scale);
+    return drawGlyphOnce(frame, shape, x, y, color, scale) + shape.smear;
 }
 
 int drawGlyphOnce(Frame& frame, const Shape& shape, int x, int y, Color color, int scale) {
@@ -304,7 +332,8 @@ int drawGlyphOnce(Frame& frame, const Shape& shape, int x, int y, Color color, i
 }
 
 inline int glyphWidth(Glyph g, TextStyle style) {
-    return shapeOf(styled(g, style), style.font).width * scaleOf(style) + boldOf(style);
+    const Shape shape = shapeOf(g, style);
+    return shape.width * scaleOf(style) + shape.smear;
 }
 
 // The gap between two glyphs is as wide as one font pixel.

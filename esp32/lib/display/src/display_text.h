@@ -8,9 +8,10 @@ namespace display {
 constexpr int kGlyphHeight = 7;
 
 enum class Font : uint8_t {
-    // 4x7, capitals only, every character the same width: 25 characters fit
-    // across the display. Lower case is drawn with the capital glyphs and
-    // accented letters without their accent.
+    // 4x7, capitals only: 25 characters fit across the display. Every
+    // character has the same width, except that "M" and "W" are 5 LEDs wide,
+    // which their three strokes need. Lower case is drawn with the capital
+    // glyphs and accented letters without their accent.
     Narrow = 0,
     // The classic 5x7 dot matrix font with lower case and German umlauts.
     // Each character takes only the width it needs.
@@ -22,8 +23,9 @@ struct TextStyle {
     // 1 draws the glyphs as they are, 2 doubles them (14 LEDs high) with
     // smoothed diagonals. Other values are treated as 1.
     uint8_t scale;
-    // Every stroke one LED wider, and each glyph with it: the double-stroke
-    // letters many real displays use for the line or the destination.
+    // Every stroke one LED wider, and each glyph with it ("M" and "W"
+    // three, so that their strokes stay apart): the double-stroke letters
+    // many real displays use for the line or the destination.
     bool bold;
     // Lower case letters are drawn as capitals ("ß" stays as it is).
     bool caps;

@@ -385,7 +385,7 @@ static void test_glyphs_survive_malformed_utf8() {
     TEST_ASSERT_EQUAL_UINT8('A', nextGlyph(p));
 }
 
-static void test_narrow_font_is_fixed_width() {
+static void test_narrow_font_is_fixed_width_except_m_and_w() {
     TEST_ASSERT_EQUAL_INT(0, textWidth("", kNarrow));
     TEST_ASSERT_EQUAL_INT(4, textWidth("A", kNarrow));
     TEST_ASSERT_EQUAL_INT(14, textWidth("ABC", kNarrow));
@@ -394,6 +394,51 @@ static void test_narrow_font_is_fixed_width() {
     // 25 characters fit across the display
     TEST_ASSERT_EQUAL_INT(124, textWidth("1234567890123456789012345", kNarrow));
     TEST_ASSERT_EQUAL_INT(7, textHeight(kNarrow));
+
+    for (int c = '!'; c <= 'z'; c++) {
+        const char text[] = {(char)c, '\0'};
+        const bool wide = strchr("MWmw", c) != nullptr;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(wide ? 5 : 4, textWidth(text, kNarrow), text);
+    }
+}
+
+// `text` as it is drawn, one string per row of LEDs.
+static std::vector<std::string> picture(const char* text, TextStyle style) {
+    Frame f;
+    const int width = drawText(f, text, 0, 0, 0xFFFF, style);
+    std::vector<std::string> rows;
+    for (int y = 0; y < textHeight(style); y++) {
+        std::string row;
+        for (int x = 0; x < width; x++) row += f.get(x, y) != kBlack ? '#' : '.';
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+static void assertPicture(const char* text, TextStyle style, std::initializer_list<const char*> expected) {
+    const std::vector<std::string> drawn = picture(text, style);
+    TEST_ASSERT_EQUAL_INT_MESSAGE((int)expected.size(), (int)drawn.size(), text);
+    size_t y = 0;
+    for (const char* row : expected) TEST_ASSERT_EQUAL_STRING_MESSAGE(row, drawn[y++].c_str(), text);
+}
+
+// The letters that were hard to read: "M" and "W" without their right stroke
+// or with their strokes run together, "N" like an "H".
+static void test_m_w_and_n_have_all_their_strokes() {
+    assertPicture("M", kNarrow, {"#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"});
+    assertPicture("W", kNarrow, {"#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", ".#.#."});
+    assertPicture("N", kNarrow, {"#..#", "##.#", "##.#", "#.##", "#.##", "#..#", "#..#"});
+
+    assertPicture("M", kWideBold, {"##....##", "###..###", "########", "##.##.##",
+                                   "##....##", "##....##", "##....##"});
+    assertPicture("W", kWideBold, {"##....##", "##....##", "##.##.##", "##.##.##",
+                                   "##.##.##", "########", ".##..##."});
+    assertPicture("m", kWideBold, {"........", "........", "#######.", "##.##.##",
+                                   "##.##.##", "##.##.##", "##....##"});
+    assertPicture("w", kWideBold, {"........", "........", "##....##", "##.##.##",
+                                   "##.##.##", "########", ".##..##."});
+    TEST_ASSERT_TRUE(picture("m", kWideBoldCaps) == picture("M", kWideBold));
+    TEST_ASSERT_TRUE(picture("w", kWideBoldCaps) == picture("W", kWideBold));
 }
 
 static void test_narrow_font_draws_capitals_and_base_letters() {
@@ -1552,16 +1597,18 @@ static void test_message_colour_follows_the_design() {
 
 // ===== text styles of the network designs =====
 
-// Bold: every stroke one LED wider, and every glyph with it.
+// Bold: every stroke one LED wider, and every glyph with it. "M" and "W" are
+// drawn by hand, three LEDs wider (test_m_w_and_n_have_all_their_strokes).
 static void test_bold_text_is_one_led_wider_per_glyph() {
     TEST_ASSERT_EQUAL_INT(textWidth("A", kWide) + 1, textWidth("A", kWideBold));
-    TEST_ASSERT_EQUAL_INT(textWidth("Min", kWide) + 3, textWidth("Min", kWideBold));
+    TEST_ASSERT_EQUAL_INT(textWidth("Bus", kWide) + 3, textWidth("Bus", kWideBold));
+    TEST_ASSERT_EQUAL_INT(textWidth("Min", kWide) + 3 + 2, textWidth("Min", kWideBold));
     TEST_ASSERT_EQUAL_INT(textWidth("Köln", kWide) + 4, textWidth("Köln", kWideBold));
     TEST_ASSERT_EQUAL_INT(0, textWidth("", kWideBold));
     TEST_ASSERT_EQUAL_INT(7, textHeight(kWideBold));
 
     // The plain glyph and the same glyph one LED further right, nothing else.
-    for (const char* text : {"A", "i", "W", "ü", "1", "."}) {
+    for (const char* text : {"A", "i", "N", "ü", "1", "."}) {
         Frame plain, shifted, bold;
         drawText(plain, text, 0, 0, 0xFFFF, kWide);
         drawText(shifted, text, 1, 0, 0xFFFF, kWide);
@@ -1765,10 +1812,11 @@ static void test_network_lines_keep_clear_of_the_time() {
             for (int row = 0; row < rowsFor(style); row++) {
                 for (const char* label : kLabels) {
                     for (int minutes : kTimeStates) {
-                        // The rows above have lines of three characters and no
-                        // destination: nothing of theirs moves with this line.
-                        DepartureView rows[kMaxRows] = {dep("100", "", 5), dep("200", "", 6),
-                                                        dep("300", "", 7), dep("400", "", 8)};
+                        // The rows above have lines as wide as three characters
+                        // get and no destination: nothing of theirs moves with
+                        // this line.
+                        DepartureView rows[kMaxRows] = {dep("M10", "", 5), dep("M20", "", 6),
+                                                        dep("M30", "", 7), dep("M40", "", 8)};
                         DepartureView& d = rows[row];
                         d = depInState("", "", minutes);
                         if (clocked) {
@@ -2338,8 +2386,7 @@ static void test_kvb_design() {
         renderDepartures(a, s, leaving, 1, kIdle);
         renderDepartures(b, s, coming, 1, kIdle);
         const int moved = mustFind(a, "Bensberg", kWide, 0, 10).x - mustFind(b, "Bensberg", kWide, 0, 10).x;
-        TEST_ASSERT_EQUAL_INT_MESSAGE(textWidth(name, kNarrow) > textWidth("000", kNarrow) ? 1 : 0, moved,
-                                      name);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(strlen(name) > 3 ? 1 : 0, moved, name);
         // Two light LEDs, at least, between the outline and the destination.
         const int start = mustFind(a, "Bensberg", kWide, 0, 10).x;
         TEST_ASSERT_EQUAL_HEX16_MESSAGE(light, a.get(start - 1, 4), name);
@@ -2462,6 +2509,12 @@ static void test_mvg_design() {
     renderDepartures(light, s, longer, 2, kIdle);
     TEST_ASSERT_EQUAL_INT(threeChars, mustFind(light, "Garching", kWide).x);
     TEST_ASSERT_EQUAL_INT(1 + textWidth("ICE 578", kNarrow) + 4 + 3, mustFind(light, "Kiel", kWide).x);
+    // An "M" is an LED wider than the other characters. The boxes still end
+    // in one column.
+    const DepartureView metro[2] = {dep("U6", "Garching", 7), dep("M41", "Giesing", 9, "bus")};
+    renderDepartures(light, s, metro, 2, kIdle);
+    TEST_ASSERT_EQUAL_INT(threeChars + 1, mustFind(light, "Garching", kWide).x);
+    TEST_ASSERT_EQUAL_INT(threeChars + 1, mustFind(light, "Giesing", kWide).x);
     // The column does not move while a row blinks.
     Settings blinking = s;
     blinking.blinkArriving = true;
@@ -3153,7 +3206,8 @@ int main(int, char**) {
     RUN_TEST(test_glyphs_fold_other_accents);
     RUN_TEST(test_glyphs_consume_whole_sequences);
     RUN_TEST(test_glyphs_survive_malformed_utf8);
-    RUN_TEST(test_narrow_font_is_fixed_width);
+    RUN_TEST(test_narrow_font_is_fixed_width_except_m_and_w);
+    RUN_TEST(test_m_w_and_n_have_all_their_strokes);
     RUN_TEST(test_narrow_font_draws_capitals_and_base_letters);
     RUN_TEST(test_narrow_font_draws_every_umlaut_as_its_base_letter);
     RUN_TEST(test_wide_font_is_proportional_with_lower_case);
