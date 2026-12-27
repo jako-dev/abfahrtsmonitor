@@ -3,21 +3,27 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#1a1a2e">
     <title>Abfahrtsmonitor - Einrichtung</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
+        :root { color-scheme: dark; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
             background: #1a1a2e;
             color: #eee;
             min-height: 100vh;
             padding: 20px;
+            -webkit-text-size-adjust: 100%;
+            text-size-adjust: 100%;
         }
         .container { max-width: 500px; margin: 0 auto; }
         h1 { color: #ffcc00; margin-bottom: 8px; font-size: 1.5rem; }
-        h2 { color: #89b4fa; margin: 20px 0 10px; font-size: 1.1rem; }
-        .subtitle { color: #888; font-size: 0.85rem; margin-bottom: 20px; }
+        h2 { color: #89b4fa; margin-bottom: 12px; font-size: 1.1rem; }
+        hr { border: 0; border-top: 1px solid #2a2a4a; margin: 16px 0; }
+        .subtitle { color: #a3adc2; font-size: 0.85rem; margin-bottom: 20px; }
         .card {
+            min-width: 0;
             background: #16213e;
             border-radius: 12px;
             padding: 20px;
@@ -31,78 +37,86 @@
             border-radius: 8px;
             margin-bottom: 16px;
             font-size: 0.85rem;
+            overflow-wrap: anywhere;
         }
         .status-dot {
+            flex: none;
             width: 10px; height: 10px; border-radius: 50%;
             background: #ff4444;
         }
         .status-dot.connected { background: #44ff44; }
         label { display: block; font-size: 0.85rem; color: #aaa; margin-bottom: 4px; }
-        input[type="text"], input[type="password"], input[type="search"] {
-            width: 100%; padding: 10px 14px;
-            border: 1px solid #2a2a4a; border-radius: 8px;
+        button, input, select { font: inherit; }
+        input[type="text"], input[type="password"], input[type="search"], .select {
+            width: 100%; min-height: 44px; padding: 10px 14px;
+            border: 1px solid #6b7bb0; border-radius: 8px;
             background: #0f3460; color: #eee;
-            font-size: 0.95rem; outline: none;
+            font-size: 1rem;
             margin-bottom: 12px;
         }
-        input:focus { border-color: #89b4fa; }
-        select:disabled, input:disabled { opacity: 0.5; cursor: default; }
+        input[type="text"], input[type="password"], input[type="search"] { -webkit-appearance: none; appearance: none; }
+        ::placeholder { color: #8f9bb5; opacity: 1; }
+        :focus-visible { outline: 2px solid #ffcc00; outline-offset: 2px; }
         button, .btn {
-            padding: 10px 18px; border: none; border-radius: 8px;
+            min-height: 44px; padding: 10px 18px; border: none; border-radius: 8px;
             font-size: 0.9rem; cursor: pointer;
             background: #ffcc00; color: #1a1a2e; font-weight: 600;
             transition: opacity 0.2s;
+            touch-action: manipulation;
         }
         button:hover { opacity: 0.85; }
-        .btn-secondary { background: #2a2a4a; color: #eee; }
-        .btn-danger { background: #ff4444; color: #fff; }
-        .btn-small { padding: 6px 12px; font-size: 0.8rem; }
+        button:disabled, select:disabled, input:disabled { opacity: 0.5; cursor: default; }
+        .btn-secondary { background: #2a2a4a; color: #eee; border: 1px solid #6b7bb0; }
+        .btn-danger { background: #d93025; color: #fff; }
+        .btn-ok { background: #a6e3a1; }
+        .btn-small { min-height: 40px; padding: 8px 14px; font-size: 0.85rem; }
+        .btn-block { width: 100%; margin-bottom: 12px; }
+        button + .hint { margin-top: 8px; }
+        .btn-block + .hint { margin-top: -4px; }
         .wifi-list { list-style: none; margin: 12px 0; }
-        .wifi-item {
-            display: flex; justify-content: space-between; align-items: center;
-            padding: 10px 14px; background: #0f3460; border-radius: 8px;
-            margin-bottom: 8px; cursor: pointer;
-            border: 1px solid transparent; transition: border-color 0.2s;
+        .wifi-item, .station-item {
+            display: flex; align-items: center; gap: 6px 10px;
+            min-height: 44px; padding: 8px 14px;
+            background: #0f3460; border-radius: 8px; margin-bottom: 8px;
+            border: 1px solid transparent;
         }
-        .wifi-item:hover { border-color: #89b4fa; }
+        .wifi-item[data-idx], .search-result[data-idx] { cursor: pointer; transition: border-color 0.2s; }
+        .wifi-item[data-idx]:hover, .search-result[data-idx]:hover { border-color: #89b4fa; }
+        .wifi-item .name, .station-item .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
         .wifi-item .name { font-weight: 500; }
-        .wifi-item .signal { color: #888; font-size: 0.8rem; }
+        .wifi-item .signal { flex: none; color: #a3adc2; font-size: 0.8rem; }
         .station-list { margin: 12px 0; }
-        .station-item {
-            display: flex; justify-content: space-between; align-items: center;
-            padding: 10px 14px; background: #0f3460; border-radius: 8px;
-            margin-bottom: 8px;
+        .station-item { flex-wrap: wrap; }
+        .station-item .name { flex-basis: 9em; font-size: 0.9rem; }
+        .station-flag { display: block; font-size: 0.75rem; color: #ffcc00; margin-top: 2px; }
+        .station-ctl { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+        .station-ctl label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 0.75rem; color: #a3adc2; }
+        .walk-input {
+            width: 3.2em; min-height: 40px; padding: 4px; text-align: center;
+            border: 1px solid #6b7bb0; border-radius: 6px;
+            background: #16213e; color: #eee; font-size: 1rem;
         }
-        .station-item .name { font-size: 0.9rem; }
-        .station-flag { display: block; font-size: 0.72rem; color: #ffcc00; margin-top: 2px; }
-        .search-result .detail { color: #888; font-size: 0.8rem; }
-        .provider-credit { font-size: 0.75rem; color: #888; margin: 4px 0 12px; }
+        .search-result .detail { color: #a3adc2; font-size: 0.8rem; }
+        .provider-credit { font-size: 0.75rem; color: #a3adc2; margin: 4px 0 12px; }
         .provider-credit a { color: #89b4fa; }
         .search-results { margin: 8px 0; }
         .search-result {
-            padding: 10px 14px; background: #0f3460; border-radius: 8px;
-            margin-bottom: 6px; cursor: pointer;
-            border: 1px solid transparent; transition: border-color 0.2s;
-        }
-        .search-result:hover { border-color: #89b4fa; }
-        .select {
-            width: 100%; padding: 10px 14px;
-            border: 1px solid #2a2a4a; border-radius: 8px;
-            background: #0f3460; color: #eee;
-            font-size: 0.95rem; margin-bottom: 12px;
+            padding: 12px 14px; background: #0f3460; border-radius: 8px;
+            margin-bottom: 6px; overflow-wrap: anywhere;
+            border: 1px solid transparent;
         }
         @media (max-width: 340px) { .select { padding: 10px 8px; } }
-        .hint { font-size: 0.75rem; color: #888; margin-bottom: 12px; }
+        .hint { font-size: 0.8rem; color: #a3adc2; margin-bottom: 12px; }
         .screen-preview {
             display: block; width: 100%; height: auto;
             background: #000; border-radius: 8px;
             border: 6px solid #000; margin-bottom: 6px;
         }
         .check-row {
-            display: flex; align-items: center; gap: 8px;
-            margin-bottom: 12px; cursor: pointer;
+            display: flex; align-items: center; gap: 10px;
+            min-height: 44px; margin-bottom: 4px; cursor: pointer;
         }
-        .check-row input { flex: none; width: 18px; height: 18px; accent-color: #ffcc00; }
+        .check-row input, .filter-toggle input { flex: none; width: 20px; height: 20px; accent-color: #ffcc00; }
         .check-row span { font-size: 0.9rem; color: #eee; }
         .color-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
         .color-row input {
@@ -111,17 +125,72 @@
             background: #0f3460; cursor: pointer;
         }
         .color-row span { font-size: 0.85rem; color: #aaa; }
-        .msg { padding: 10px; border-radius: 8px; margin: 10px 0; font-size: 0.85rem; }
+        .range-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+        .range-row input { flex: 1; min-width: 0; height: 44px; accent-color: #ffcc00; }
+        .range-row span { min-width: 2em; text-align: right; font-size: 0.85rem; color: #89b4fa; }
+        #filter-toggles {
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+            gap: 8px; margin-bottom: 12px;
+        }
+        .filter-toggle {
+            display: flex; align-items: center; gap: 8px;
+            min-height: 44px; margin: 0; padding: 0 12px;
+            background: #0f3460; border-radius: 8px; cursor: pointer;
+            font-size: 0.9rem; color: #eee;
+        }
+        #sleep-times { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 12px; }
+        #sleep-times div { flex: 1; min-width: 0; }
+        #sleep-times span { padding-bottom: 12px; color: #a3adc2; }
+        #sleep-times .select { margin-bottom: 0; }
+        .kv {
+            display: flex; justify-content: space-between; gap: 12px;
+            font-size: 0.85rem; color: #a3adc2; margin-bottom: 8px;
+        }
+        #fw-current, #fw-latest { font-weight: bold; color: #89b4fa; }
+        #fw-latest { color: #a6e3a1; }
+        #fw-board { color: #ccc; }
+        #fw-update-info { margin-bottom: 12px; padding: 12px; background: #0f3460; border-radius: 8px; }
+        #fw-update-info .btn-block { margin-bottom: 0; }
+        #fw-notes {
+            font-size: 0.8rem; color: #a3adc2; margin-bottom: 10px;
+            max-height: 100px; overflow-y: auto; white-space: pre-wrap;
+        }
+        input[type="file"] { display: block; width: 100%; font-size: 0.85rem; color: #a3adc2; margin-bottom: 12px; }
+        ::file-selector-button {
+            min-height: 40px; margin-right: 10px; padding: 8px 14px;
+            border: 1px solid #6b7bb0; border-radius: 8px;
+            background: #2a2a4a; color: #eee; font: inherit; font-weight: 600; cursor: pointer;
+        }
+        .bar { height: 8px; background: #2a2a4a; border-radius: 6px; overflow: hidden; }
+        #fw-progress-bar { height: 100%; width: 0; background: #a6e3a1; transition: width 0.3s; }
+        #fw-progress-text { font-size: 0.8rem; color: #a3adc2; }
+        .msg { padding: 10px 12px; border-radius: 8px; margin: 10px 0; font-size: 0.85rem; overflow-wrap: anywhere; }
         .msg-success { background: #1a4a2a; color: #44ff44; }
-        .msg-error { background: #4a1a1a; color: #ff4444; }
+        .msg-error { background: #4a1a1a; color: #ff8a8a; }
         .msg-note { background: #0f3460; color: #eee; }
-        .hidden { display: none; }
+        .hidden { display: none !important; }
         .loader {
             display: inline-block; width: 16px; height: 16px;
             border: 2px solid #333; border-top-color: #ffcc00;
             border-radius: 50%; animation: spin 0.6s linear infinite;
         }
         @keyframes spin { to { transform: rotate(360deg); } }
+        @media (max-width: 400px) {
+            body { padding: 12px; }
+            .card { padding: 16px; }
+        }
+        /* Tablets and phones on their side: two cards side by side, in page
+           order. A wide screen gets three. */
+        @media (min-width: 700px) {
+            .container {
+                max-width: 1040px;
+                display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px;
+            }
+            .container > :not(.card) { grid-column: 1 / -1; }
+        }
+        @media (min-width: 1100px) {
+            .container { max-width: 1500px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
     </style>
 </head>
 <body>
@@ -137,20 +206,21 @@
         <!-- WiFi Setup -->
         <div class="card">
             <h2>WLAN-Verbindung</h2>
-            <button class="btn-secondary btn-small" onclick="scanWifi()">Netzwerke suchen</button>
+            <button class="btn-secondary" onclick="scanWifi()">Netzwerke suchen</button>
             <div id="wifi-scanning" class="hidden"><span class="loader"></span> Suche...</div>
             <ul class="wifi-list" id="wifi-list"></ul>
             <form id="wifi-form" onsubmit="saveWifi(event)">
                 <label for="ssid">SSID (Netzwerkname)</label>
-                <input type="text" id="ssid" name="ssid" required placeholder="Netzwerkname">
+                <input type="text" id="ssid" name="ssid" required maxlength="32" placeholder="Netzwerkname" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" onkeydown="ssidEnter(event)" onkeyup="ssidEnter(event)" onblur="ssidEnterDown = false">
                 <label for="password">Passwort</label>
-                <input type="password" id="password" name="password" placeholder="WLAN-Passwort">
+                <input type="password" id="password" name="password" maxlength="64" placeholder="WLAN-Passwort" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
                 <div id="admin-password-row" class="hidden">
-                    <label for="admin-password">Ger&auml;te-Passwort festlegen <span style="color:#888;font-weight:normal;">(mind. 8 Zeichen)</span></label>
-                    <input type="password" id="admin-password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="Sch&uuml;tzt diese Seite">
-                    <p style="color:#888;font-size:0.8rem;margin-top:4px;">Damit meldest du dich sp&auml;ter an dieser Seite an (Benutzername: admin). Ohne Passwort k&ouml;nnte jeder in deinem WLAN das Ger&auml;t umstellen.</p>
+                    <label for="admin-password">Ger&auml;te-Passwort festlegen (mind. 8 Zeichen)</label>
+                    <input type="password" id="admin-password" minlength="8" maxlength="64" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Sch&uuml;tzt diese Seite">
+                    <p class="hint">Damit meldest du dich sp&auml;ter an dieser Seite an (Benutzername: admin). Ohne Passwort k&ouml;nnte jeder in deinem WLAN das Ger&auml;t umstellen.</p>
                 </div>
-                <button type="submit">Verbinden & Neustart</button>
+                <label class="check-row"><input type="checkbox" autocomplete="off" onchange="showPasswords(this.checked)"><span>Passw&ouml;rter anzeigen</span></label>
+                <button type="submit">Verbinden &amp; Neustart</button>
             </form>
             <div id="wifi-msg"></div>
         </div>
@@ -159,12 +229,12 @@
         <div class="card">
             <h2>Stationen</h2>
             <div class="station-list" id="station-list"></div>
-            <div id="station-remap" class="hidden" style="margin-bottom:14px;">
+            <div id="station-remap" class="hidden">
                 <button class="btn-secondary btn-small" onclick="remapStations()">Stationen übertragen</button>
-                <p style="font-size:0.75rem;color:#888;margin-top:6px;">Markierte Stationen wurden mit einer anderen Datenquelle gespeichert. Übertragen sucht sie in der aktuellen Quelle; nicht gefundene bleiben gespeichert.</p>
+                <p class="hint">Markierte Stationen wurden mit einer anderen Datenquelle gespeichert. Übertragen sucht sie in der aktuellen Quelle; nicht gefundene bleiben gespeichert.</p>
             </div>
             <label for="station-search">Station suchen</label>
-            <input type="search" id="station-search" placeholder="z.B. Alexanderplatz oder Hauptbahnhof Köln" oninput="searchStation(this.value)">
+            <input type="search" id="station-search" placeholder="z.B. Alexanderplatz oder Hauptbahnhof Köln" oninput="searchStation(this.value)" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
             <div id="search-loading" class="hidden"><span class="loader"></span> Suche...</div>
             <div class="search-results" id="search-results"></div>
             <p class="provider-credit hidden"></p>
@@ -176,26 +246,26 @@
             <h2>Anzeige</h2>
             <label for="api-provider">Datenquelle</label>
             <!-- The options are replaced by the list the firmware reports (/api/settings). -->
-            <select id="api-provider" onchange="changeProvider(this.value)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="api-provider" class="select" onchange="changeProvider(this.value)">
                 <option value="v6.bvg.transport.rest">BVG (Berlin)</option>
                 <option value="v6.vbb.transport.rest">VBB (Berlin + Brandenburg)</option>
             </select>
-            <p id="provider-note" class="hidden" style="font-size:0.75rem;color:#888;margin:-4px 0 4px;"></p>
+            <p id="provider-note" class="hint hidden"></p>
             <p class="provider-credit hidden"></p>
             <label for="dep-count">Anzahl Abfahrten</label>
-            <select id="dep-count" onchange="saveSetting('dep_count', this.value, this)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="dep-count" class="select" onchange="saveSetting('dep_count', this.value, this)">
                 <option value="3">3</option>
                 <option value="6">6</option>
                 <option value="9">9</option>
                 <option value="12">12</option>
                 <option value="15">15</option>
             </select>
-            <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
-                <input type="checkbox" id="scroll-enabled" onchange="saveSetting('scroll_enabled', this.checked ? '1' : '0', this)" style="width:18px;height:18px;accent-color:#ffcc00;">
-                <span style="font-size:0.9rem;">Scrollen aktiviert</span>
+            <label class="check-row">
+                <input type="checkbox" id="scroll-enabled" onchange="saveSetting('scroll_enabled', this.checked ? '1' : '0', this)">
+                <span>Scrollen aktiviert</span>
             </label>
             <label for="scroll-speed">Scroll-Geschwindigkeit</label>
-            <select id="scroll-speed" onchange="saveSetting('scroll_speed', this.value, this)" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;margin-bottom:12px;">
+            <select id="scroll-speed" class="select" onchange="saveSetting('scroll_speed', this.value, this)">
                 <option value="1500">1.5s (Schnell)</option>
                 <option value="2000">2s</option>
                 <option value="3000">3s (Standard)</option>
@@ -204,12 +274,12 @@
                 <option value="8000">8s (Langsam)</option>
             </select>
             <label for="brightness">Helligkeit</label>
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)" style="flex:1;accent-color:#ffcc00;">
-                <span id="brightness-val" style="font-size:0.85rem;color:#89b4fa;min-width:28px;text-align:right;">80</span>
+            <div class="range-row">
+                <input type="range" id="brightness" min="5" max="230" value="80" oninput="document.getElementById('brightness-val').textContent=this.value" onchange="saveSetting('brightness', this.value, this)">
+                <span id="brightness-val">80</span>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:4px;">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: je nach Design 2 bis 4.</p>
-            <div id="display-msg"></div>
+            <p class="hint">Ohne Scrollen zeigt die Anzeige nur die nächsten Abfahrten, die auf einmal Platz haben: je nach Design 2 bis 4.</p>
+            <div id="display-msg" role="status"></div>
         </div>
 
         <!-- Design -->
@@ -268,72 +338,72 @@
         <!-- Transport Filters -->
         <div class="card">
             <h2>Verkehrsmittel</h2>
-            <div id="filter-toggles" style="display:flex;flex-wrap:wrap;gap:8px;">
-                <label class="filter-toggle" data-filter="suburban" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> S-Bahn
+            <div id="filter-toggles">
+                <label class="filter-toggle" data-filter="suburban">
+                    <input type="checkbox" checked> S-Bahn
                 </label>
-                <label class="filter-toggle" data-filter="subway" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> U-Bahn
+                <label class="filter-toggle" data-filter="subway">
+                    <input type="checkbox" checked> U-Bahn
                 </label>
-                <label class="filter-toggle" data-filter="tram" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Tram
+                <label class="filter-toggle" data-filter="tram">
+                    <input type="checkbox" checked> Tram
                 </label>
-                <label class="filter-toggle" data-filter="bus" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Bus
+                <label class="filter-toggle" data-filter="bus">
+                    <input type="checkbox" checked> Bus
                 </label>
-                <label class="filter-toggle" data-filter="ferry" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Fähre
+                <label class="filter-toggle" data-filter="ferry">
+                    <input type="checkbox" checked> Fähre
                 </label>
-                <label class="filter-toggle" data-filter="express" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> IC/ICE
+                <label class="filter-toggle" data-filter="express">
+                    <input type="checkbox" checked> IC/ICE
                 </label>
-                <label class="filter-toggle" data-filter="regional" style="display:flex;align-items:center;gap:6px;padding:6px 10px;background:#0f3460;border-radius:8px;cursor:pointer;font-size:0.85rem;">
-                    <input type="checkbox" checked style="width:16px;height:16px;accent-color:#ffcc00;"> Regional
+                <label class="filter-toggle" data-filter="regional">
+                    <input type="checkbox" checked> Regional
                 </label>
             </div>
-            <p style="font-size:0.75rem;color:#888;margin-top:8px;">Nicht ausgewählte Verkehrsmittel werden auf dem LED-Panel ausgeblendet.</p>
+            <p class="hint">Nicht ausgewählte Verkehrsmittel werden auf dem LED-Panel ausgeblendet.</p>
             <div id="filter-msg"></div>
         </div>
 
         <!-- Sleep Mode -->
         <div class="card">
             <h2>Nachtmodus</h2>
-            <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
-                <input type="checkbox" id="sleep-enabled" disabled onchange="saveSleepSettings()" style="width:18px;height:18px;accent-color:#ffcc00;">
-                <span style="font-size:0.9rem;">Nachtmodus aktiviert</span>
+            <label class="check-row">
+                <input type="checkbox" id="sleep-enabled" disabled onchange="saveSleepSettings()">
+                <span>Nachtmodus aktiviert</span>
             </label>
-            <div id="sleep-times" style="display:flex;gap:12px;align-items:center;margin-bottom:12px;">
-                <div style="flex:1;">
-                    <label for="sleep-start" style="font-size:0.8rem;color:#888;">Von</label>
-                    <select id="sleep-start" disabled onchange="saveSleepSettings()" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;">
+            <div id="sleep-times">
+                <div>
+                    <label for="sleep-start">Von</label>
+                    <select id="sleep-start" class="select" disabled onchange="saveSleepSettings()">
                     </select>
                 </div>
-                <span style="color:#888;margin-top:16px;">—</span>
-                <div style="flex:1;">
-                    <label for="sleep-end" style="font-size:0.8rem;color:#888;">Bis</label>
-                    <select id="sleep-end" disabled onchange="saveSleepSettings()" style="width:100%;padding:10px 14px;border:1px solid #2a2a4a;border-radius:8px;background:#0f3460;color:#eee;font-size:0.95rem;">
+                <span>—</span>
+                <div>
+                    <label for="sleep-end">Bis</label>
+                    <select id="sleep-end" class="select" disabled onchange="saveSleepSettings()">
                     </select>
                 </div>
             </div>
-            <p style="font-size:0.75rem;color:#888;">Display und Datenabfrage werden im angegebenen Zeitraum pausiert. Der Webserver bleibt erreichbar.</p>
-            <div id="sleep-msg"></div>
+            <p class="hint">Display und Datenabfrage werden im angegebenen Zeitraum pausiert. Der Webserver bleibt erreichbar.</p>
+            <div id="sleep-msg" role="status"></div>
         </div>
 
         <!-- Security -->
         <div class="card">
             <h2>Sicherheit</h2>
-            <p style="font-size:0.8rem;color:#888;margin-bottom:12px;">
+            <p class="hint">
                 Ohne Passwortschutz kann jeder im selben Netzwerk diese Seite öffnen und Einstellungen ändern.
                 Aktivieren, um einen Benutzernamen/Passwort-Schutz (Basic Auth) für diese Seite zu verlangen.
             </p>
-            <label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;cursor:pointer;">
-                <input type="checkbox" id="auth-enabled" style="width:18px;height:18px;accent-color:#ffcc00;">
-                <span style="font-size:0.9rem;">Passwortschutz aktiviert</span>
+            <label class="check-row">
+                <input type="checkbox" id="auth-enabled">
+                <span>Passwortschutz aktiviert</span>
             </label>
-            <label for="auth-password">Passwort <span style="color:#888;font-weight:normal;">(Benutzername: admin)</span></label>
-            <input type="password" id="auth-password" placeholder="Neues Passwort setzen" autocomplete="new-password">
-            <button class="btn-secondary btn-small" onclick="saveSecuritySettings()">Speichern</button>
-            <p style="font-size:0.7rem;color:#888;margin-top:8px;">
+            <label for="auth-password">Passwort (Benutzername: admin, mind. 8 Zeichen)</label>
+            <input type="password" id="auth-password" maxlength="64" placeholder="Neues Passwort setzen" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+            <button class="btn-secondary" onclick="saveSecuritySettings()">Speichern</button>
+            <p class="hint">
                 Nach dem Aktivieren fragt der Browser bei der nächsten Anfrage nach den Zugangsdaten.
                 Passwort merken — es wird aus Sicherheitsgründen nie wieder angezeigt.
             </p>
@@ -343,59 +413,59 @@
         <!-- Info -->
         <div class="card">
             <h2>Info</h2>
-            <p style="font-size:0.8rem; color:#888; margin-bottom:8px;">
+            <p class="hint">
                 Dieses Interface ist erreichbar unter <strong id="info-hostname">abfahrtsmonitor.local</strong> oder der IP-Adresse.
                 Die LED-Anzeige aktualisiert sich automatisch.
             </p>
-            <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:#888;margin-bottom:4px;">
+            <div class="kv">
                 <span>Betriebszeit:</span><span id="info-uptime">—</span>
             </div>
-            <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:#888;margin-bottom:4px;">
+            <div class="kv">
                 <span>Freier Speicher:</span><span id="info-heap">—</span>
             </div>
-            <div id="info-stale" class="hidden" style="margin-top:8px;padding:8px 12px;background:#5c2020;border-radius:6px;font-size:0.8rem;color:#ff6666;">
+            <div id="info-stale" class="msg msg-error hidden">
                 ⚠ Daten veraltet — API antwortet nicht seit &gt;5 Minuten
             </div>
-            <hr style="border-color:#2a2a4a;margin:14px 0;">
-            <button class="btn" onclick="doFactoryReset()" style="width:100%;background:#e74c3c;color:#fff;">Werksreset</button>
-            <p style="font-size:0.7rem;color:#888;margin-top:6px;text-align:center;">Löscht alle Einstellungen. Alternativ: Taste <span id="reset-button-name">BOOT</span> am Gerät 5 Sekunden halten.</p>
+            <hr>
+            <button class="btn-danger btn-block" onclick="doFactoryReset()">Werksreset</button>
+            <p class="hint">Löscht alle Einstellungen. Alternativ: Taste <span id="reset-button-name">BOOT</span> am Gerät 5 Sekunden halten.</p>
             <div id="reset-msg"></div>
         </div>
 
         <!-- Firmware Update -->
         <div class="card">
             <h2>Firmware Update</h2>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-                <span style="font-size:0.85rem;color:#888;">Aktuelle Version:</span>
-                <span id="fw-current" style="font-size:0.85rem;font-weight:bold;color:#89b4fa;">...</span>
+            <div class="kv">
+                <span>Aktuelle Version:</span>
+                <span id="fw-current">...</span>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-                <span style="font-size:0.85rem;color:#888;">Board:</span>
-                <span id="fw-board" style="font-size:0.85rem;color:#ccc;">...</span>
+            <div class="kv">
+                <span>Board:</span>
+                <span id="fw-board">...</span>
             </div>
-            <button class="btn" onclick="checkFirmwareUpdate()" style="width:100%;margin-bottom:12px;">Nach Updates suchen</button>
+            <button class="btn-block" onclick="checkFirmwareUpdate()">Nach Updates suchen</button>
             <div id="fw-status"></div>
-            <div id="fw-update-info" class="hidden" style="margin-top:12px;padding:12px;background:#0f3460;border-radius:8px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                    <span style="font-size:0.85rem;color:#ccc;">Neue Version:</span>
-                    <span id="fw-latest" style="font-size:0.85rem;font-weight:bold;color:#a6e3a1;"></span>
+            <div id="fw-update-info" class="hidden">
+                <div class="kv">
+                    <span>Neue Version:</span>
+                    <span id="fw-latest"></span>
                 </div>
-                <div id="fw-notes" style="font-size:0.75rem;color:#888;margin-bottom:10px;max-height:100px;overflow-y:auto;white-space:pre-wrap;"></div>
-                <button class="btn" id="fw-install-btn" onclick="installFirmwareUpdate()" style="width:100%;background:#a6e3a1;color:#1a1a2e;">Update installieren</button>
+                <div id="fw-notes"></div>
+                <button class="btn-block btn-ok" id="fw-install-btn" onclick="installFirmwareUpdate()">Update installieren</button>
             </div>
-            <hr style="border-color:#2a2a4a;margin:16px 0;">
-            <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Oder manuell eine .bin-Datei hochladen<span id="fw-file-hint"></span>:</p>
-            <input type="file" id="fw-file" accept=".bin" style="font-size:0.8rem;color:#888;margin-bottom:8px;">
+            <hr>
+            <label for="fw-file">Oder manuell eine .bin-Datei hochladen<span id="fw-file-hint"></span>:</label>
+            <input type="file" id="fw-file" accept=".bin">
             <div id="fw-sig-row" class="hidden">
-                <p style="font-size:0.8rem;color:#888;margin-bottom:8px;">Dieses Ger&auml;t nimmt nur signierte Firmware an. Zugeh&ouml;rige .sig-Datei:</p>
-                <input type="file" id="fw-sig" accept=".sig" style="font-size:0.8rem;color:#888;margin-bottom:8px;">
+                <label for="fw-sig">Dieses Ger&auml;t nimmt nur signierte Firmware an. Zugeh&ouml;rige .sig-Datei:</label>
+                <input type="file" id="fw-sig" accept=".sig">
             </div>
-            <button class="btn" onclick="uploadFirmware()" style="width:100%;">Manuell flashen</button>
-            <div id="fw-upload-progress" class="hidden" style="margin-top:10px;">
-                <div style="background:#2a2a4a;border-radius:6px;overflow:hidden;height:8px;">
-                    <div id="fw-progress-bar" style="height:100%;background:#a6e3a1;width:0%;transition:width 0.3s;"></div>
+            <button class="btn-secondary btn-block" onclick="uploadFirmware()">Manuell flashen</button>
+            <div id="fw-upload-progress" class="hidden">
+                <div class="bar">
+                    <div id="fw-progress-bar"></div>
                 </div>
-                <span id="fw-progress-text" style="font-size:0.75rem;color:#888;">0%</span>
+                <span id="fw-progress-text">0%</span>
             </div>
             <div id="fw-upload-msg"></div>
         </div>
@@ -482,7 +552,7 @@
                 return;
             }
             list.innerHTML = data.networks.map((n, i) =>
-                '<li class="wifi-item" data-idx="' + i + '">' +
+                '<li class="wifi-item" tabindex="0" role="button" data-idx="' + i + '">' +
                 '<span class="name">' + escHtml(n.ssid) + (n.encrypted ? ' 🔒' : '') + '</span>' +
                 '<span class="signal">' + n.rssi + ' dBm</span></li>'
             ).join('');
@@ -526,6 +596,44 @@
         if (pollsRunning === 0) await fetch('/api/job').catch(() => {});
     }
 
+    // The rows of both lists act as buttons: Enter and Space press them. The
+    // press happens when the key is released. A Wi-Fi row moves the focus to
+    // the password field, and a key still held down would repeat into that
+    // field: Enter would send the form with an empty password.
+    let pressedRow = null;
+    document.addEventListener('keydown', e => {
+        if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"]')) {
+            e.preventDefault();
+            if (!e.repeat) pressedRow = e.target;
+        }
+    });
+    document.addEventListener('keyup', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (pressedRow === e.target) e.target.click();
+        pressedRow = null;
+    });
+
+    // Enter in the network name goes on to the password (the on-screen
+    // keyboard labels the key "next") instead of sending the form without
+    // one. On release as well: moved on key down, a held Enter would repeat
+    // into the password field and send the form from there.
+    let ssidEnterDown = false;
+    function ssidEnter(e) {
+        if (e.key !== 'Enter') return;
+        if (e.type === 'keydown') {
+            if (e.isComposing) return;
+            e.preventDefault();
+            ssidEnterDown = true;
+        } else if (ssidEnterDown) {
+            ssidEnterDown = false;
+            document.getElementById('password').focus();
+        }
+    }
+
+    function showPasswords(on) {
+        for (const id of ['password', 'admin-password']) document.getElementById(id).type = on ? 'text' : 'password';
+    }
+
     function selectWifi(ssid) {
         document.getElementById('ssid').value = ssid;
         document.getElementById('password').focus();
@@ -553,7 +661,9 @@
                 return;
             }
             document.getElementById('admin-password').value = '';
-            msgEl.innerHTML = '<div class="msg msg-success">Gespeichert. Das Ger\u00e4t startet neu und verbindet sich mit dem WLAN.</div>';
+            msgEl.innerHTML = '<div class="msg msg-success">Gespeichert. Das Ger\u00e4t startet neu und verbindet sich mit dem WLAN. ' +
+                'Verbinde dich danach wieder mit deinem WLAN und \u00f6ffne http://' + escHtml(statusData.hostname || 'abfahrtsmonitor.local') +
+                ' (Benutzername: admin).</div>';
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler beim Speichern</div>';
         }
@@ -566,17 +676,15 @@
         document.getElementById('station-remap').classList.toggle('hidden',
             !stations.some(s => s.native === false || s.stale));
         if (stations.length === 0) {
-            list.innerHTML = '<p style="color:#888;font-size:0.85rem;">Keine Stationen gespeichert.</p>';
+            list.innerHTML = '<p class="hint">Keine Stationen gespeichert.</p>';
             return;
         }
         list.innerHTML = stations.map((s, i) =>
             '<div class="station-item">' +
             '<span class="name">' + escHtml(s.name) + stationFlag(s) + '</span>' +
-            '<div style="display:flex;align-items:center;gap:6px;">' +
-            '<input type="number" min="0" max="30" value="' + (parseInt(s.walk_time, 10) || 0) + '" ' +
-            'data-idx="' + i + '" class="walk-input" ' +
-            'style="width:50px;padding:4px 6px;border:1px solid #2a2a4a;border-radius:6px;background:#0f3460;color:#eee;text-align:center;font-size:0.85rem;" title="Fussweg (Minuten)">' +
-            '<span style="font-size:0.7rem;color:#888;">min</span>' +
+            '<div class="station-ctl"><label>Fu\u00dfweg ' +
+            '<input type="number" inputmode="numeric" min="0" max="30" value="' + (parseInt(s.walk_time, 10) || 0) + '" ' +
+            'data-idx="' + i + '" class="walk-input"> min</label>' +
             '<button class="btn-danger btn-small remove-btn" data-idx="' + i + '">Entfernen</button>' +
             '</div></div>'
         ).join('');
@@ -649,7 +757,7 @@
                 // `detail` is the town, where the name alone does not say it:
                 // across a whole country there is more than one "Hauptbahnhof".
                 box.innerHTML = results.map((s, i) =>
-                    '<div class="search-result" data-idx="' + i + '">' + escHtml(s.name) +
+                    '<div class="search-result" tabindex="0" role="button" data-idx="' + i + '">' + escHtml(s.name) +
                     (s.detail ? ' <span class="detail">' + escHtml(s.detail) + '</span>' : '') + '</div>'
                 ).join('');
                 box.querySelectorAll('.search-result[data-idx]').forEach(el => {
@@ -707,7 +815,7 @@
         remapRunning = true;
         remapFor = providerChanges;
         const msgEl = document.getElementById('station-msg');
-        msgEl.innerHTML = '<div class="msg" style="background:#0f3460;"><span class="loader"></span> Stationen werden übertragen...</div>';
+        msgEl.innerHTML = '<div class="msg msg-note"><span class="loader"></span> Stationen werden übertragen...</div>';
         try {
             // The device runs one job at a time. Collect a result nobody
             // fetched (a search from a page that was closed), then queue.
