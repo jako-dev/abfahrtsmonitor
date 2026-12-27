@@ -105,6 +105,8 @@
         .line-row input { flex: none; width: 20px; height: 20px; accent-color: #ffcc00; }
         .line-row span { font-size: 0.9rem; color: #eee; min-width: 0; overflow-wrap: anywhere; }
         .line-row small { color: #a3adc2; }
+        #line-all-row { margin-bottom: 4px; }
+        #line-all-row span { font-weight: bold; }
         .line-dirs { margin: 0 0 6px 30px; }
         .line-dirs summary { min-height: 36px; padding: 8px 0; font-size: 0.8rem; color: #a3adc2; cursor: pointer; }
         .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -119,10 +121,6 @@
         }
         @media (max-width: 340px) {
             .select { padding: 10px 8px; }
-            .sleep-day { grid-template-columns: 6.6em 1fr 1fr; gap: 4px; }
-            .sleep-day .check-row { gap: 6px; }
-            .sleep-day .check-row span, .sleep-day .select { font-size: 0.8rem; }
-            .sleep-day .select { padding: 10px 2px; }
         }
         .hint { font-size: 0.8rem; color: #a3adc2; margin-bottom: 12px; }
         .screen-preview {
@@ -163,6 +161,12 @@
         .sleep-day { display: grid; grid-template-columns: 7.2em 1fr 1fr; align-items: center; gap: 8px; margin-bottom: 8px; }
         .sleep-day .check-row { margin: 0; }
         .sleep-day .select { padding: 10px 8px; }
+        @media (max-width: 340px) {
+            .sleep-day { grid-template-columns: 6.6em 1fr 1fr; gap: 4px; }
+            .sleep-day .check-row { gap: 6px; }
+            .sleep-day .check-row span, .sleep-day .select { font-size: 0.8rem; }
+            .sleep-day .select { padding: 10px 2px; }
+        }
         .kv {
             display: flex; justify-content: space-between; gap: 12px;
             font-size: 0.85rem; color: #a3adc2; margin-bottom: 8px;
@@ -252,11 +256,11 @@
             <div class="station-list" id="station-list"></div>
             <div id="line-picker" class="hidden">
                 <h3 id="line-picker-title" tabindex="-1"></h3>
+                <label class="line-row hidden" id="line-all-row"><input type="checkbox" id="line-all" onchange="chooseAllLines(this.checked)"><span>Alle Linien, auch neue</span></label>
                 <div id="line-list"></div>
-                <p class="hint" id="line-picker-hint">Aufgelistet ist, was in der nächsten Stunde abfährt. Neue Ziele einer gewählten Linie erscheinen von selbst.</p>
+                <p class="hint" id="line-picker-hint">Aufgelistet ist, was in der nächsten Stunde abfährt. Ohne „Alle Linien“ zeigt die Station nur die angehakten. Neue Ziele einer gewählten Linie erscheinen von selbst.</p>
                 <div class="btn-row">
                     <button class="btn-small" id="line-save" onclick="saveLines()">Speichern</button>
-                    <button class="btn-secondary btn-small" id="line-toggle-all" onclick="toggleAllLines()">Alle abwählen</button>
                     <button class="btn-secondary btn-small" onclick="closeLines()">Abbrechen</button>
                 </div>
                 <div id="line-msg" role="status"></div>
@@ -537,13 +541,19 @@
     <script>
     let statusData = {};
 
+    // Walking times that were changed here, by station: a status that was
+    // asked for before the device had them must not bring the old ones back.
+    const walkTimes = new Map();  // id -> {value, savedAt}
+
     async function loadStatus() {
+        const askedAt = performance.now();
         try {
             const r = await fetch('/api/status');
             // An error answer (the device is locked for a moment) is not a
             // status: what the page shows stays as it is until the next one.
             if (!r.ok) return;
             statusData = await r.json();
+            for (const [id, w] of walkTimes) if (w.savedAt < askedAt) walkTimes.delete(id);
             const adminRow = document.getElementById('admin-password-row');
             adminRow.classList.toggle('hidden', !statusData.needs_admin_password);
             document.getElementById('admin-password').required = !!statusData.needs_admin_password;
@@ -799,11 +809,15 @@
             list.innerHTML = '<p class="hint">Keine Stationen gespeichert.</p>';
             return;
         }
+        // Somebody is typing a walking time: a new list would throw it away.
+        // The next status that comes in draws it.
+        const typing = document.activeElement;
+        if (typing && typing.matches('.walk-input') && list.contains(typing)) return;
         list.innerHTML = stations.map((s, i) =>
             '<div class="station-item">' +
             '<span class="name">' + escHtml(s.name) + stationFlag(s) + stationLines(s) + '</span>' +
             '<div class="station-ctl"><label>Fu\u00dfweg ' +
-            '<input type="number" inputmode="numeric" min="0" max="30" value="' + (parseInt(s.walk_time, 10) || 0) + '" ' +
+            '<input type="number" inputmode="numeric" min="0" max="30" value="' + walkTime(s) + '" ' +
             'data-idx="' + i + '" class="walk-input"> min</label>' +
             (s.native === false ? '' : '<button class="btn-secondary btn-small lines-btn" data-idx="' + i + '">Linien</button>') +
             '<button class="btn-danger btn-small remove-btn" data-idx="' + i + '">Entfernen</button>' +
@@ -812,7 +826,7 @@
         // Bound by index rather than by an ID written into an attribute: an
         // ID is text from a transit feed and has no business in the markup.
         list.querySelectorAll('.walk-input').forEach(el => {
-            el.onchange = () => updateWalkTime(stations[el.dataset.idx].id, el.value);
+            el.onchange = () => updateWalkTime(stations[el.dataset.idx], el.value);
         });
         list.querySelectorAll('.lines-btn').forEach(el => {
             el.onclick = () => openLines(stations[el.dataset.idx]);
@@ -820,6 +834,11 @@
         list.querySelectorAll('.remove-btn').forEach(el => {
             el.onclick = () => removeStation(stations[el.dataset.idx].id);
         });
+    }
+
+    function walkTime(s) {
+        const changed = walkTimes.get(s.id);
+        return parseInt(changed ? changed.value : s.walk_time, 10) || 0;
     }
 
     // Why a saved station is not (or only just) on the panel.
@@ -832,10 +851,11 @@
     // ===== Lines and destinations of a station =====
     // The device keeps two texts per station (transit::StationFilter): the
     // chosen lines, "U2<TAB>subway" per row, none meaning all; and the
-    // destinations that are left out, "U2<TAB>Pankow" per row.
+    // destinations that are left out, "U2<TAB>Pankow<TAB>subway" per row. The
+    // transport type may be missing in both.
     const rowsOf = text => String(text || '').split('\n').filter(Boolean).map(row => {
-        const tab = row.indexOf('\t');
-        return tab < 0 ? [row, ''] : [row.slice(0, tab), row.slice(tab + 1)];
+        const parts = row.split('\t');
+        return [parts[0], parts[1] || '', parts[2] || ''];
     });
     const PRODUCTS = {
         subway: 'U-Bahn', suburban: 'S-Bahn', tram: 'Tram', bus: 'Bus',
@@ -852,7 +872,10 @@
             (hidden ? ', ohne ' + hidden + (hidden === 1 ? ' Ziel' : ' Ziele') : '') + '</span>';
     }
 
-    let picker = null;  // {id, lines: [{line, product, on, dirs: [{name, on}]}]}
+    // {id, all, lines: [{line, product, on, dirs: [{name, on}]}]}. `all`: the
+    // station shows every line, whatever the list has. That is not the same as
+    // every listed line being ticked: a night line is not listed by day.
+    let picker = null;
     let pickerGen = 0;
 
     // What leaves in the next hour, together with what was chosen before: a
@@ -869,10 +892,10 @@
                 lines.push({ line: line, product: product, seen: false, dirs: [] });
             }
         }
-        for (const [line, name] of rowsOf(savedHidden)) {
-            let of = lines.filter(l => l.line === line);
+        for (const [line, name, product] of rowsOf(savedHidden)) {
+            let of = lines.filter(l => l.line === line && (!product || !l.product || l.product === product));
             if (!of.length) {
-                of = [{ line: line, product: '', seen: false, dirs: [] }];
+                of = [{ line: line, product: product, seen: false, dirs: [] }];
                 lines.push(of[0]);
             }
             for (const l of of) {
@@ -888,12 +911,13 @@
     }
 
     // The two texts for what is ticked.
-    function filterTexts(lines) {
+    function filterTexts(lines, all) {
         const on = lines.filter(l => l.on);
+        const row = (l, ...more) => [l.line, ...more, l.product].filter(Boolean).join('\t');
         const hidden = new Set();
-        for (const l of on) for (const d of l.dirs) if (!d.on) hidden.add(l.line + '\t' + d.name);
+        for (const l of on) for (const d of l.dirs) if (!d.on) hidden.add(row(l, d.name));
         return {
-            lines: on.length === lines.length ? '' : on.map(l => l.product ? l.line + '\t' + l.product : l.line).join('\n'),
+            lines: all ? '' : on.map(l => row(l)).join('\n'),
             hidden: [...hidden].join('\n')
         };
     }
@@ -909,8 +933,8 @@
         const gen = pickerGen;
         const msgEl = document.getElementById('line-msg');
         const ready = on => {
-            for (const id of ['line-save', 'line-toggle-all']) document.getElementById(id).disabled = !on;
-            document.getElementById('line-picker-hint').classList.toggle('hidden', !on);
+            document.getElementById('line-save').disabled = !on;
+            for (const id of ['line-picker-hint', 'line-all-row']) document.getElementById(id).classList.toggle('hidden', !on);
         };
         document.getElementById('line-picker').classList.remove('hidden');
         document.getElementById('line-picker-title').textContent = 'Linien: ' + station.name;
@@ -937,7 +961,7 @@
                 document.getElementById('line-list').innerHTML = '<p class="hint">In der nächsten Stunde fährt hier nichts ab. Bitte später noch einmal versuchen.</p>';
                 return;
             }
-            picker = { id: station.id, lines: lines };
+            picker = { id: station.id, all: !station.lines, lines: lines };
             renderLines();
             ready(true);
         } catch(e) {
@@ -965,6 +989,7 @@
                         (d.on ? ' checked' : '') + '><span>' + escHtml(d.name) + '</span></label>').join('') + '</details>';
             }
         });
+        document.getElementById('line-all').checked = picker.all;
         const list = document.getElementById('line-list');
         list.innerHTML = html;
         list.querySelectorAll('input').forEach(el => {
@@ -977,20 +1002,15 @@
                 l.on = el.checked;
                 const dirs = el.closest('label').nextElementSibling;
                 if (dirs && dirs.matches('.line-dirs')) dirs.classList.toggle('hidden', !l.on);
-                updateToggleAll();
+                if (!l.on) document.getElementById('line-all').checked = picker.all = false;
             };
         });
-        updateToggleAll();
     }
 
-    function updateToggleAll() {
-        document.getElementById('line-toggle-all').textContent =
-            picker.lines.every(l => l.on) ? 'Alle abwählen' : 'Alle auswählen';
-    }
-
-    function toggleAllLines() {
-        const on = !picker.lines.every(l => l.on);
-        for (const l of picker.lines) l.on = on;
+    // Unticked it clears the list, to pick a few lines out of many.
+    function chooseAllLines(all) {
+        picker.all = all;
+        for (const l of picker.lines) l.on = all;
         renderLines();
     }
 
@@ -1001,7 +1021,7 @@
             fail('Bitte mindestens eine Linie auswählen.');
             return;
         }
-        const texts = filterTexts(picker.lines);
+        const texts = filterTexts(picker.lines, picker.all);
         const gen = pickerGen;
         try {
             const r = await fetch('/api/stations/filter', {
@@ -1198,14 +1218,24 @@
         } catch(e) {}
     }
 
-    async function updateWalkTime(id, val) {
+    async function updateWalkTime(station, val) {
+        const change = { value: val, savedAt: Infinity };
+        walkTimes.set(station.id, change);
+        let ok = false;
         try {
-            await fetch('/api/stations/walktime', {
+            const r = await fetch('/api/stations/walktime', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'id=' + encodeURIComponent(id) + '&walk_time=' + encodeURIComponent(val)
+                body: 'id=' + encodeURIComponent(station.id) + '&walk_time=' + encodeURIComponent(val)
             });
+            ok = r.ok;
         } catch(e) {}
+        document.getElementById('station-msg').innerHTML = ok ? ''
+            : '<div class="msg msg-error">Der Fußweg konnte nicht gespeichert werden.</div>';
+        // The list is not drawn anew here: that could take a button away from
+        // under the finger that has just left the field for it.
+        if (ok) change.savedAt = performance.now();
+        else if (walkTimes.get(station.id) === change) walkTimes.delete(station.id);
     }
 
     // `el`: the control that was changed, for those that save themselves.
@@ -1230,7 +1260,7 @@
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
         }
-        if (!saved && el) releaseControls([el], asOf);
+        if (el) releaseControls([el], asOf);
         return saved;
     }
 
@@ -1566,7 +1596,9 @@
     // A change the device did not take leaves its controls showing what the
     // device does not use. Unless the person has used them again since the
     // change was sent (`asOf`: `uses` at that moment), they are open again to
-    // what the device reports, and the device is asked.
+    // what the device reports, and the device is asked. The same goes for a
+    // change that was taken: Home Assistant and the buttons on the device
+    // change these settings too.
     let releases = 0;
     function releaseControls(controls, asOf) {
         let released = false;
@@ -1622,9 +1654,9 @@
                 });
             }
             showNights(data.sleep_days, data.sleep_start, data.sleep_end);
-            // One night mode request carries all of these values. Until the
-            // device's values are in the controls, using one of them would
-            // send the page's defaults for the others, so they stay locked.
+            // The hours of the week go to the device as one value. Until its
+            // own are in the controls, using one of them would send the page's
+            // defaults for the others, so they stay locked.
             for (const el of sleepControls()) el.disabled = false;
             updateSleepControls();
             // Display
@@ -1742,6 +1774,12 @@
         byId('sleep-end').value = first.end;
     }
 
+    // The device only knows the seven nights. That they are being set one by
+    // one, though all are the same at the moment, only this page knows, and
+    // also the hours of a day whose night is switched off.
+    let perDayWanted = false;
+    let nightsKnown = false;
+
     // `days`: "22-6,-,..." from Sunday on, "-" for no night (sleep_days).
     // All of these controls go together: once one was used, they stay.
     function showNights(days, start, end) {
@@ -1750,11 +1788,14 @@
         const parts = String(days || '').split(',');
         const nights = [0, 1, 2, 3, 4, 5, 6].map(d => {
             const m = /^(\d+)-(\d+)$/.exec(parts[d] || '');
-            return m ? { on: true, start: +m[1], end: +m[2] }
-                     : { on: parts[d] !== '-', start: start === undefined ? 22 : start, end: end === undefined ? 6 : end };
+            if (m) return { on: true, start: +m[1], end: +m[2] };
+            if (nightsKnown) return { on: parts[d] !== '-', start: byId('night-start-' + d).value, end: byId('night-end-' + d).value };
+            return { on: parts[d] !== '-', start: start === undefined ? 22 : start, end: end === undefined ? 6 : end };
         });
-        byId('sleep-per-day').checked = nights.some(n =>
-            n.on !== nights[0].on || n.start !== nights[0].start || n.end !== nights[0].end) || !nights[0].on;
+        nightsKnown = true;
+        if (nights.some(n => n.on !== nights[0].on || n.start !== nights[0].start || n.end !== nights[0].end) ||
+            !nights[0].on) perDayWanted = true;
+        byId('sleep-per-day').checked = perDayWanted;
         setNights(nights);
     }
 
@@ -1784,33 +1825,36 @@
 
     async function saveSleepSettings(event) {
         // Going over to a night per day starts from the common times.
-        if (event && event.target === byId('sleep-per-day') && event.target.checked) {
+        if (event.target === byId('sleep-per-day')) perDayWanted = event.target.checked;
+        if (perDayWanted && event.target === byId('sleep-per-day')) {
             const common = { on: true, start: byId('sleep-start').value, end: byId('sleep-end').value };
             setNights([0, 1, 2, 3, 4, 5, 6].map(() => common));
         }
         updateSleepControls();
         const msgEl = document.getElementById('sleep-msg');
-        // The request carries all values, whichever control was used: from
-        // here on all of them count as set by the person.
-        const controls = sleepControls();
+        // Only what this control stands for: the rest may have been changed
+        // elsewhere since the page was loaded. The nights are one value, so
+        // from here on all of their controls count as set by the person.
+        const single = {
+            'sleep-enabled': el => 'sleep_enabled=' + (el.checked ? '1' : '0'),
+            'night-action': el => 'night_dim=' + el.value,
+            'night-brightness': el => 'night_brightness=' + el.value
+        }[event.target.id];
+        const controls = single ? [event.target] : sleepControls().slice(3);
+        const body = single ? single(event.target) : 'sleep_days=' + encodeURIComponent(nightPlanText());
         for (const el of controls) {
             touched.add(el);
             lastUse.set(el, ++uses);
         }
         const asOf = uses;
-        let saved = false;
         try {
             const res = await fetch('/api/settings', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                body: 'sleep_enabled=' + (byId('sleep-enabled').checked ? '1' : '0') +
-                    '&sleep_days=' + encodeURIComponent(nightPlanText()) +
-                    '&night_dim=' + byId('night-action').value +
-                    '&night_brightness=' + byId('night-brightness').value
+                body: body
             });
             const data = await res.json();
-            saved = !!data.ok;
-            if (saved) {
+            if (data.ok) {
                 msgEl.innerHTML = '<div class="msg msg-success">Gespeichert</div>';
                 // Whether the display sleeps now is part of the status. The
                 // device takes a moment to switch, longer while it is busy.
@@ -1823,7 +1867,7 @@
         } catch(e) {
             msgEl.innerHTML = '<div class="msg msg-error">Fehler</div>';
         }
-        if (!saved) releaseControls(controls, asOf);
+        releaseControls(controls, asOf);
     }
 
     async function doFactoryReset() {
@@ -1850,6 +1894,11 @@
 
     // Refresh status every 30s
     setInterval(loadStatus, 30000);
+
+    // Back on a page that was left open: the settings may have changed since.
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !settingsAsking) loadSettings();
+    });
 
     // Live preview of the display. Not once per second: a blinking row is lit
     // for half a second and dark for half a second, and a picture taken every
