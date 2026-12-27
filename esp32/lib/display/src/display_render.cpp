@@ -39,7 +39,7 @@ const int kMatrixBadgeHeight = 9;
 // Line names are short ("U7", "ICE 1578"). One of more than ten characters,
 // from whatever data source, is cut so that it cannot push the destination
 // and the time off the row.
-const int kMatrixMaxLineWidth = 49;
+const int kMatrixMaxLineWidth = detail::kMaxLineWidth;
 
 void drawMatrixRow(Frame& frame, const DepartureView& d, int y) {
     // Line badge in the line's colour, with whichever of black and white
@@ -274,7 +274,8 @@ static void drawLines(Frame& frame, const char* const* lines, int count, Color c
     if (!lines || count <= 0) return;
     if (count > 3) count = 3;
 
-    // The narrow font: 25 characters are guaranteed to fit across the panel.
+    // The narrow font: 25 characters fit across the panel, with up to two
+    // "M" or "W" among them.
     const int pitch = kGlyphHeight + 3;
     const int blockHeight = count * pitch - 3;
     const int space = kWidth - left;

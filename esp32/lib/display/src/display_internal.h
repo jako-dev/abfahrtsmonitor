@@ -34,7 +34,7 @@ inline const char* withoutStationMark(const char* text) {
     return text;
 }
 
-// The widest a line name gets in the normal-sized font before it is cut:
+// The widest a line name gets in either font, normal-sized, before it is cut:
 // nine glyphs of five columns and the gaps between them. The data sources
 // hand over labels of up to nine characters and take care not to cut a
 // train's number ("ICE 10056"), so that much is drawn whole.

@@ -29,6 +29,10 @@ const char kUnknown[] = "--";
 inline int maxOf(int a, int b) { return a > b ? a : b; }
 inline int minOf(int a, int b) { return a < b ? a : b; }
 
+// The widest name of a line that has three characters, in the narrow font:
+// "M41" takes an LED more than "142".
+inline int widestOfThree() { return textWidth("M00", kNarrow); }
+
 // The row of a vehicle that is leaving is dark for every other half second,
 // when the setting asks for it.
 inline bool hidden(const Scene& scene, const DepartureView& d) {
@@ -345,8 +349,8 @@ namespace {
 
 const int kKvbRowHeight = 10;
 const int kKvbBoxHeight = 9;
-const int kKvbBoxWidth = 19;  // three characters of the narrow font
-const int kKvbMaxLineWidth = 49;
+const int kKvbBoxWidth = 19;  // three characters of the narrow font, also "M41"
+const int kKvbMaxLineWidth = kMaxLineWidth;
 const uint32_t kKvbStripe = 0x0C1A50;
 const uint32_t kKvbBox = 0xDCE4F5;
 // The light row. Dimmer than the boxes: it lights a third of the panel.
@@ -386,7 +390,10 @@ void drawKvb(const Scene& scene) {
         // letters. The destination then starts an LED closer to it, so that
         // it stays in the column of the other rows.
         const int lineWidth = minOf(textWidth(d.line, kNarrow), kKvbMaxLineWidth);
-        const int boxWidth = maxOf(lineWidth + (now ? 6 : 4), kKvbBoxWidth);
+        int boxWidth = maxOf(lineWidth + (now ? 6 : 4), kKvbBoxWidth);
+        // The outline of an "M41" is as wide as that of a "142", so that it
+        // does not push the destination out of the column.
+        if (now && lineWidth <= widestOfThree()) boxWidth = minOf(boxWidth, kKvbBoxWidth + 1);
         frame.fillRect(0, y, boxWidth, kKvbBoxHeight, now ? kBlack : box);
         if (now) frame.fillRect(1, y + 1, boxWidth - 2, kKvbBoxHeight - 2, light);
         // Rounded: the four corners take the colour of the row.
@@ -413,7 +420,7 @@ namespace {
 const int kMvgRight = kWidth - 2;
 const int kMvgBadgeY[2] = {10, 21};
 const int kMvgBadgeHeight = 9;
-const int kMvgMaxLineWidth = 49;
+const int kMvgMaxLineWidth = kMaxLineWidth;
 
 }  // namespace
 
@@ -432,7 +439,7 @@ void drawMvg(const Scene& scene) {
     int common = textWidth("00", kNarrow);
     for (int i = 0; i < scene.count && i < 2; i++) {
         const int width = textWidth(scene.rows[i].line, kNarrow);
-        common = maxOf(common, minOf(width, textWidth("000", kNarrow)));
+        common = maxOf(common, width <= widestOfThree() ? width : textWidth("000", kNarrow));
     }
 
     for (int i = 0; i < scene.count && i < 2; i++) {
