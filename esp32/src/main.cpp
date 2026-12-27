@@ -21,17 +21,21 @@
 #include <esp_heap_caps.h>
 #include <esp_ota_ops.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <ESPmDNS.h>
 #include <mbedtls/sha256.h>
-#include <memory>
-
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "config.h"
+#include "core_board_note.h"
+#include "core_buttons.h"
 #include "core_http.h"
 #include "core_image.h"
 #include "core_manifest.h"
+#include "core_power.h"
 #include "core_time.h"
 #include "core_version.h"
 #include "display.h"
@@ -80,6 +84,8 @@ struct Station {
     // position is what lets the same stop be found again on another one.
     float lat = NAN;
     float lon = NAN;
+    // Which lines and destinations of this stop the board shows; empty: all.
+    transit::StationFilter filter;
     // Not persisted: the active source answered "no such stop" for this ID,
     // and the board is being fetched by position instead. See fetchDepartures().
     bool idStale = false;
@@ -108,17 +114,40 @@ String wifiSSID = "";
 String wifiPassword = "";
 unsigned long lastFetchTime = 0;
 
-// Sleep mode
+// Night mode: when it is night on which day, and what the display does then
 bool sleepEnabled = false;
-int sleepStartHour = 22;  // 0-23
-int sleepEndHour = 6;     // 0-23
-bool displaySleeping = false;
+core::NightPlan nightPlan;
+bool nightDim = false;    // dim the display at night instead of switching it off
+int nightBrightness = 15;
+// The on/off switch and the night plan together. Being switched off is not
+// stored: after a power cut the display is on again.
+core::PowerSwitch power;
 
 // Brightness
 int brightnessSetting = 80;  // 0-255
 // Set by the web server task when the brightness was changed; loop() puts it
 // on the panel. Only loop() talks to the panel (see presentFrame()).
 volatile bool brightnessDirty = false;
+
+// The display hangs upside down. PANEL_ROTATE_180 (build flag) decides for a
+// device nobody has set this on yet.
+#ifdef PANEL_ROTATE_180
+#define ROTATE_DEFAULT true
+#else
+#define ROTATE_DEFAULT false
+#endif
+volatile bool rotateDisplay = ROTATE_DEFAULT;
+
+// The test picture runs from this moment on (millis()), 0: it does not.
+// Started and stopped by the web server task, ended by loop().
+volatile unsigned long testPictureSince = 0;
+#define TEST_PICTURE_STEP 4000   // ms per picture
+#define TEST_PICTURE_ROUNDS 2
+
+// What the last round of departure requests came to, for the message on an
+// empty board. Only loop() writes it.
+enum class Round : uint8_t { None, Answered, Failed };
+Round lastRound = Round::None;
 
 // ===== Display =====
 // Everything is drawn into `frame` and copied to the panel by presentFrame();
@@ -215,16 +244,23 @@ String authPassword = "";
 unsigned long lastSuccessfulFetch = 0;  // millis() of last successful API response
 #define STALE_DATA_THRESHOLD 300000     // 5 minutes in ms
 
-// Factory reset button: which one is the board's business (RESET_BUTTON_PIN
-// and RESET_BUTTON_NAME in board.h)
-#define RESET_HOLD_TIME 5000  // Hold 5 seconds to factory reset
+// Buttons: which ones there are is the board's business (board.h), what they
+// do is in core_buttons.h. A timer reads them, because loop() stands still
+// for seconds while it talks to a departure service and would miss a tap;
+// loop() does what they ask for (handleButtons()).
+#define RESET_HOLD_TIME 5000     // Hold 5 seconds to factory reset
+#define BUTTON_POLL_INTERVAL 10  // ms
+std::atomic<uint8_t> toggleTaps{0};
+std::atomic<uint8_t> dimTaps{0};
+std::atomic<bool> resetRequested{false};
+std::atomic<uint32_t> resetHeldFor{0};
 
 // ===== Deferred work =====
 // AsyncWebServer callbacks run on the AsyncTCP task. That task has a small
 // stack and must never block: an HTTPS request there stalls every other
 // connection for the duration of the TLS handshake and can overflow the stack.
 // Handlers therefore queue the work and loop() carries it out.
-enum JobType { JOB_NONE, JOB_STATION_SEARCH, JOB_FIRMWARE_CHECK, JOB_FIRMWARE_UPDATE, JOB_STATION_REMAP };
+enum JobType { JOB_NONE, JOB_STATION_SEARCH, JOB_STATION_LINES, JOB_FIRMWARE_CHECK, JOB_FIRMWARE_UPDATE, JOB_STATION_REMAP };
 JobType jobType = JOB_NONE;
 String jobParam;
 String jobResult;
@@ -324,11 +360,17 @@ void renderDisplay(bool steady = false);
 void showSteadyFrame();
 void renderSetupScreen();
 void renderTextCentered(const char* text, uint16_t color);
+bool renderTestPicture();
+bool renderResetCountdown();
+void setupButtons();
+void handleButtons();
+void updatePower();
 void loadSettings();
 void saveSettings();
 void factoryReset();
 void processPendingJob();
 void runStationSearch();
+void runStationLines();
 void runStationRemap();
 String applyStationRemap();
 void runFirmwareCheck();
@@ -344,16 +386,16 @@ void setup() {
     Serial.println("\n=== Abfahrtsmonitor Starting ===");
     printFirmwareLine();
 
-    // Factory reset button
-    pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
-
+    setupButtons();
     setupMatrix();
     loadSettings();
     applyBrightness();
 
     if (wifiSSID.length() > 0) {
         // Try connecting to saved WiFi
-        renderTextCentered("Verbinde...", display::messageColor(displaySettings));
+        const char* const lines[] = { "Verbinde mit WLAN", wifiSSID.c_str() };
+        display::drawMessage(frame, lines, 2, display::messageColor(displaySettings));
+        presentFrame();
         connectWiFi();
     }
 
@@ -428,16 +470,7 @@ static void loopPass() {
     // Network work handed over by the (non-blocking) web handlers
     processPendingJob();
 
-    // Check factory reset button (held for 5 seconds)
-    static unsigned long resetBtnStart = 0;
-    if (digitalRead(RESET_BUTTON_PIN) == LOW) {
-        if (resetBtnStart == 0) resetBtnStart = millis();
-        if (millis() - resetBtnStart >= RESET_HOLD_TIME) {
-            factoryReset();
-        }
-    } else {
-        resetBtnStart = 0;
-    }
+    handleButtons();
 
     superviseUpdate();
 
@@ -459,7 +492,7 @@ static void loopPass() {
             Serial.println("[WiFi] Retrying saved network");
             WiFi.begin(wifiSSID.c_str(), wifiPassword.c_str());
         }
-        renderSetupScreen();
+        if (!renderTestPicture()) renderSetupScreen();
         idle(100);
         return;
     }
@@ -481,41 +514,24 @@ static void loopPass() {
         Serial.println("[NTP] Time set");
     }
 
-    // Check sleep mode
-    if (sleepEnabled && ntpSynced) {
-        struct tm timeinfo;
-        if (getLocalTime(&timeinfo)) {
-            int h = timeinfo.tm_hour;
-            bool shouldSleep;
-            if (sleepStartHour <= sleepEndHour) {
-                // e.g. 8-17 (sleep during the day)
-                shouldSleep = (h >= sleepStartHour && h < sleepEndHour);
-            } else {
-                // e.g. 22-6 (sleep overnight, typical)
-                shouldSleep = (h >= sleepStartHour || h < sleepEndHour);
-            }
-            if (shouldSleep && !displaySleeping) {
-                displaySleeping = true;
-                frame.clear();
-                presentFrame();
-                Serial.println("[Sleep] Display off");
-            } else if (!shouldSleep && displaySleeping) {
-                displaySleeping = false;
-                lastFetchTime = 0; // Trigger immediate refresh on wake
-                Serial.println("[Sleep] Display on");
-            }
-        }
-    } else if (!sleepEnabled && displaySleeping) {
-        displaySleeping = false;
-        lastFetchTime = 0;
+    updatePower();
+
+    // Somebody is checking the wiring: that picture and nothing else, also
+    // on a display that would be dark now.
+    if (renderTestPicture()) {
+        idle(50);
+        return;
     }
 
-    // Skip fetch and render while sleeping. The panel stays dark, also after
-    // something else has drawn on it (the progress of an update that failed).
-    if (displaySleeping) {
-        frame.clear();
-        presentFrame();
-        idle(1000);
+    // Skip fetch and render while the display is off. The panel stays dark,
+    // also after something else has drawn on it (the progress of an update
+    // that failed).
+    if (power.isDark()) {
+        if (!renderResetCountdown()) {
+            frame.clear();
+            presentFrame();
+        }
+        idle(50);
         return;
     }
 
@@ -559,6 +575,25 @@ static bool panelStale = true;
 // Whether the panel driver came up; /api/status reports it too.
 static bool panelStarted = false;
 
+// What /api/status and the log call the four states.
+static const char* lightName(core::Light light) {
+    switch (light) {
+        case core::Light::Dimmed: return "dimmed";
+        case core::Light::NightOff: return "night_off";
+        case core::Light::Off: return "off";
+        default: return "on";
+    }
+}
+
+// A few words that replace the board for a moment: the answer to a button.
+static String noticeText;
+static unsigned long noticeSince = 0;
+#define NOTICE_DURATION 1500
+static void showNotice(const String& text) {
+    noticeText = text;
+    noticeSince = millis();
+}
+
 // The first lines of every start: which firmware this is and whether the
 // panel driver runs. On a board whose serial port is the chip's own USB they
 // are said again when a monitor connects (see loopPass()).
@@ -581,9 +616,83 @@ void setupMatrix() {
     panel::setBrightness(80);  // Default, overridden after loadSettings()
 }
 
-// Puts brightnessSetting on the panel.
+// Puts the brightness on the panel that applies right now.
 void applyBrightness() {
-    if (panel::setBrightness((uint8_t)constrain(brightnessSetting, 0, 255))) panelStale = true;
+    int value = brightnessSetting;
+    // Never brighter than by day, whatever the two are set to.
+    if (power.light() == core::Light::Dimmed) value = min(value, nightBrightness);
+    if (panel::setBrightness((uint8_t)constrain(value, 0, 255))) panelStale = true;
+}
+
+// Follows the clock and the switch: is the display lit, dimmed or dark now?
+void updatePower() {
+    bool night = false;
+    const time_t now = time(nullptr);
+    struct tm local;
+    if (sleepEnabled && ntpSynced && localtime_r(&now, &local)) {
+        night = nightPlan.isNight(local.tm_wday, local.tm_hour);
+    }
+    power.update(night, nightDim);
+
+    static core::Light shown = core::Light::Normal;
+    const core::Light light = power.light();
+    if (light == shown) return;
+    const bool wasDark = (shown == core::Light::Off || shown == core::Light::NightOff);
+    shown = light;
+    applyBrightness();
+    if (wasDark && !power.isDark()) {
+        lastFetchTime = 0;  // nothing was fetched while it was dark
+        lastRound = Round::None;
+    }
+    Serial.printf("[Display] %s\n", lightName(light));
+}
+
+// ===== Buttons =====
+static void pollButtons(void*) {
+    static core::Buttons buttons(UP_BUTTON_PIN >= 0, RESET_HOLD_TIME);
+    const bool up = UP_BUTTON_PIN >= 0 && digitalRead((uint8_t)UP_BUTTON_PIN) == LOW;
+    const bool down = digitalRead(DOWN_BUTTON_PIN) == LOW;
+    const uint32_t now = millis();
+    switch (buttons.poll(up, down, now)) {
+        case core::Buttons::Toggle: toggleTaps++; break;
+        case core::Buttons::Dim: dimTaps++; break;
+        case core::Buttons::Reset: resetRequested = true; break;
+        case core::Buttons::None: break;
+    }
+    resetHeldFor = buttons.resetHeldMs(now);
+}
+
+void setupButtons() {
+    if (UP_BUTTON_PIN >= 0) pinMode((uint8_t)UP_BUTTON_PIN, INPUT_PULLUP);
+    pinMode(DOWN_BUTTON_PIN, INPUT_PULLUP);
+    esp_timer_create_args_t args = {};
+    args.callback = pollButtons;
+    args.name = "buttons";
+    esp_timer_handle_t timer = nullptr;
+    if (esp_timer_create(&args, &timer) != ESP_OK ||
+        esp_timer_start_periodic(timer, BUTTON_POLL_INTERVAL * 1000) != ESP_OK) {
+        Serial.println("[Buttons] No timer, the buttons do not work");
+    }
+}
+
+void handleButtons() {
+    if (resetRequested) factoryReset();
+
+    // Every tap counts, also those made while loop() was busy.
+    const uint8_t toggles = toggleTaps.exchange(0);
+    const uint8_t dims = dimTaps.exchange(0);
+    // During setup the screen says how to go on; there is nothing to switch.
+    if (appMode != MODE_RUNNING) return;
+    if (toggles % 2 == 1) power.toggle();
+
+    if (dims > 0 && !power.isDark()) {
+        // The brightness that is on the panel right now is the one to change.
+        int& value = power.light() == core::Light::Dimmed ? nightBrightness : brightnessSetting;
+        for (uint8_t i = 0; i < dims; i++) value = core::nextBrightness(value, MAX_BRIGHTNESS);
+        applyBrightness();
+        saveSettings();
+        showNotice("Helligkeit " + String((value * 100 + MAX_BRIGHTNESS / 2) / MAX_BRIGHTNESS) + " %");
+    }
 }
 
 // ===== WiFi =====
@@ -850,7 +959,11 @@ void setupWebServer() {
         doc["departure_count"] = departureCount;
         doc["uptime_seconds"] = millis() / 1000;
         doc["data_stale"] = (lastSuccessfulFetch > 0 && millis() - lastSuccessfulFetch > STALE_DATA_THRESHOLD);
-        doc["display_sleeping"] = displaySleeping;
+        // "display_sleeping" is what older pages and scripts know: is it dark?
+        doc["display_sleeping"] = power.isDark();
+        doc["display_on"] = !power.isDark();
+        doc["display_state"] = lightName(power.light());
+        doc["test_picture"] = (testPictureSince != 0);
         doc["free_heap"] = ESP.getFreeHeap();
         // The largest piece of it: what /api/screen and a TLS connection need.
         doc["largest_free_block"] =
@@ -861,6 +974,7 @@ void setupWebServer() {
         // which button the portal names for the factory reset.
         doc["board"] = boardId();
         doc["board_name"] = BOARD_NAME;
+        doc["mac"] = WiFi.macAddress();  // tells one device from another
         doc["reset_button"] = RESET_BUTTON_NAME;
         doc["panel_driver"] = panel::driverName();
         doc["panel_started"] = panelStarted;
@@ -885,6 +999,9 @@ void setupWebServer() {
             // true: the source no longer knows this ID (its dataset was
             // replaced) and the board is being fetched by position instead.
             st["stale"] = stations[i].idStale;
+            // Which lines and destinations it shows, see transit::StationFilter
+            st["lines"] = stations[i].filter.lines;
+            st["hidden"] = stations[i].filter.hidden;
         }
 
         String response;
@@ -987,6 +1104,31 @@ void setupWebServer() {
         request->send(202, "application/json", "{\"status\":\"pending\"}");
     });
 
+    // API: Which lines leave from a saved station, and where to? For the page
+    // that lets the owner choose among them. Runs in loop(), polled via /api/job.
+    server.on("/api/stations/lines", HTTP_GET, [](AsyncWebServerRequest* request) {
+        StateGuard state;
+        if (!checkAuth(request)) return;
+        if (!request->hasParam("id")) {
+            request->send(400, "application/json", "{\"error\":\"Missing id param\"}");
+            return;
+        }
+        if (WiFi.status() != WL_CONNECTED) {
+            request->send(503, "application/json", "{\"error\":\"WiFi not connected\"}");
+            return;
+        }
+        if (jobType != JOB_NONE) {
+            request->send(429, "application/json", "{\"error\":\"Busy, try again\"}");
+            return;
+        }
+        jobParam = request->getParam("id")->value();
+        jobResult = "";
+        jobHttpCode = 0;
+        jobFinished = false;
+        jobType = JOB_STATION_LINES;
+        request->send(202, "application/json", "{\"status\":\"pending\"}");
+    });
+
     // API: Poll the result of the queued network job
     server.on("/api/job", HTTP_GET, [](AsyncWebServerRequest* request) {
         StateGuard state;
@@ -1060,6 +1202,7 @@ void setupWebServer() {
             stations[stationCount].lat = lat;
             stations[stationCount].lon = lon;
             stations[stationCount].idStale = false;
+            stations[stationCount].filter = transit::StationFilter();
             stationCount++;
             saveSettings();
             lastFetchTime = 0; // Trigger immediate refresh
@@ -1119,6 +1262,35 @@ void setupWebServer() {
         }
     });
 
+    // API: Choose which lines and destinations a station shows. Both texts
+    // are described at transit::StationFilter; empty means all.
+    server.on("/api/stations/filter", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
+        if (!guardWrite(request)) return;
+        if (!request->hasParam("id", true) || !request->hasParam("lines", true) ||
+            !request->hasParam("hidden", true)) {
+            request->send(400, "application/json", "{\"ok\":false,\"msg\":\"Missing id, lines or hidden\"}");
+            return;
+        }
+        const String& id = request->getParam("id", true)->value();
+        const String& lines = request->getParam("lines", true)->value();
+        const String& hidden = request->getParam("hidden", true)->value();
+        if (!transit::isValidStationFilter(lines.c_str(), hidden.c_str())) {
+            request->send(400, "application/json", "{\"ok\":false,\"code\":\"bad_filter\",\"msg\":\"Too many or malformed entries\"}");
+            return;
+        }
+        for (int i = 0; i < stationCount; i++) {
+            if (stations[i].id != id) continue;
+            stations[i].filter.lines = lines.c_str();
+            stations[i].filter.hidden = hidden.c_str();
+            saveSettings();
+            lastFetchTime = 0; // Trigger refresh
+            request->send(200, "application/json", "{\"ok\":true}");
+            return;
+        }
+        request->send(404, "application/json", "{\"ok\":false,\"msg\":\"Station not found\"}");
+    });
+
     // API: Carry the saved stations over to the active source.
     // Station IDs belong to the source they came from, so after a change of
     // source the saved ones resolve to nothing. This looks each of them up
@@ -1153,8 +1325,18 @@ void setupWebServer() {
         doc["scroll_enabled"] = scrollEnabled;
         doc["scroll_speed"] = scrollSpeedSetting;
         doc["sleep_enabled"] = sleepEnabled;
-        doc["sleep_start"] = sleepStartHour;
-        doc["sleep_end"] = sleepEndHour;
+        // "sleep_days" is the whole plan (core_power.h); the two hours are
+        // Monday's, for whoever knows only one night for every day.
+        doc["sleep_start"] = nightPlan.days[1].start;
+        doc["sleep_end"] = nightPlan.days[1].end;
+        char nights[core::kNightPlanTextBytes];
+        core::formatNightPlan(nightPlan, nights);
+        doc["sleep_days"] = nights;
+        doc["night_dim"] = nightDim;
+        doc["night_brightness"] = nightBrightness;
+        doc["display_on"] = !power.isDark();
+        doc["display_state"] = lightName(power.light());
+        doc["rotate_180"] = (bool)rotateDisplay;
         doc["brightness"] = brightnessSetting;
         doc["brightness_max"] = MAX_BRIGHTNESS;
         doc["api_host"] = apiHost;
@@ -1196,6 +1378,7 @@ void setupWebServer() {
         StateGuard state;
         if (!guardWrite(request)) return;
         bool changed = false;
+        bool switched = false;  // the display, by hand: nothing to store
 
         // Design. Checked before anything is applied, so a request with a
         // value this firmware does not know changes nothing at all.
@@ -1258,19 +1441,47 @@ void setupWebServer() {
             sleepEnabled = request->getParam("sleep_enabled", true)->value() == "1";
             changed = true;
         }
+        // One pair of hours for every day of the week...
         if (request->hasParam("sleep_start", true)) {
             int val = request->getParam("sleep_start", true)->value().toInt();
             if (val >= 0 && val <= 23) {
-                sleepStartHour = val;
+                for (core::Night& night : nightPlan.days) { night.start = val; night.on = true; }
                 changed = true;
             }
         }
         if (request->hasParam("sleep_end", true)) {
             int val = request->getParam("sleep_end", true)->value().toInt();
             if (val >= 0 && val <= 23) {
-                sleepEndHour = val;
+                for (core::Night& night : nightPlan.days) { night.end = val; night.on = true; }
                 changed = true;
             }
+        }
+        // ...or the whole plan, one night per day.
+        if (request->hasParam("sleep_days", true)) {
+            if (core::parseNightPlan(request->getParam("sleep_days", true)->value().c_str(), &nightPlan)) {
+                changed = true;
+            }
+        }
+        if (request->hasParam("night_dim", true)) {
+            nightDim = request->getParam("night_dim", true)->value() == "1";
+            brightnessDirty = true;
+            changed = true;
+        }
+        if (request->hasParam("night_brightness", true)) {
+            int val = request->getParam("night_brightness", true)->value().toInt();
+            if (val >= MIN_BRIGHTNESS && val <= 255) {
+                nightBrightness = min(val, MAX_BRIGHTNESS);
+                brightnessDirty = true;
+                changed = true;
+            }
+        }
+        if (request->hasParam("rotate_180", true)) {
+            rotateDisplay = request->getParam("rotate_180", true)->value() == "1";
+            changed = true;
+        }
+        if (request->hasParam("display_on", true)) {
+            power.set(request->getParam("display_on", true)->value() == "1");
+            switched = true;
         }
         if (request->hasParam("brightness", true)) {
             int val = request->getParam("brightness", true)->value().toInt();
@@ -1342,12 +1553,22 @@ void setupWebServer() {
             displaySettings = design;  // shown with the next frame, no restart
             changed = true;
         }
-        if (changed) {
-            saveSettings();
+        if (changed) saveSettings();
+        if (changed || switched) {
             request->send(200, "application/json", "{\"ok\":true}");
         } else {
             request->send(400, "application/json", "{\"ok\":false,\"msg\":\"No valid params\"}");
         }
+    });
+
+    // API: Show the test picture for a while (on=0: stop it).
+    server.on("/api/display/test", HTTP_POST, [](AsyncWebServerRequest* request) {
+        StateGuard state;
+        if (!guardWrite(request)) return;
+        const bool on = !request->hasParam("on", true) || request->getParam("on", true)->value() == "1";
+        const unsigned long now = millis();
+        testPictureSince = !on ? 0 : now != 0 ? now : 1;
+        request->send(200, "application/json", "{\"ok\":true}");
     });
 
     // API: What the display shows right now, for the portal's live preview.
@@ -1649,6 +1870,7 @@ void processPendingJob() {
 
     switch (jobType) {
         case JOB_STATION_SEARCH: runStationSearch(); break;
+        case JOB_STATION_LINES: runStationLines(); break;
         case JOB_STATION_REMAP: runStationRemap(); break;
         case JOB_FIRMWARE_CHECK: runFirmwareCheck(); break;
         case JOB_FIRMWARE_UPDATE:
@@ -2196,6 +2418,11 @@ void runFirmwareUpdate() {
 // Asked for on top of the rows shown, per 30 s between two rounds: what may
 // leave a busy stop in that time.
 #define POOL_RESERVE_PER_30S 3
+// Asked for where most of the answer is not used, see wideAskFor(). Transitous
+// is run by volunteers and limits what one request may ask.
+#define WIDE_ASK_HAFAS 100
+#define WIDE_ASK_MOTIS 60
+#define WIDE_DEPARTURE_DURATION 60  // minutes to look ahead
 
 // One station's answer is read into fetchBatch and the stations are merged
 // into fetchMerged. Only a finished round replaces boardPool, which is what
@@ -2267,7 +2494,54 @@ struct StationSnapshot {
     float lat;
     float lon;
     bool idStale;
+    transit::StationFilter filter;
 };
+
+static StationSnapshot snapshotOf(const Station& station) {
+    return {station.id, station.name, station.walkTime, station.lat, station.lon,
+            station.idStale, station.filter};
+}
+
+// Bytes of an answer as they arrive. Stream::read() returns "nothing" when
+// the next packet is merely late; readBytes() waits for it.
+struct BodyReader {
+    Stream& body;
+    int read() {
+        char c;
+        return body.readBytes(&c, 1) == 1 ? (uint8_t)c : -1;
+    }
+    size_t readBytes(char* buffer, size_t length) { return body.readBytes(buffer, length); }
+};
+
+// One station's departures, each handed to `visit` until it returns false.
+// Returns what transitGet() returns.
+static int requestDepartures(const transit::Provider& provider, const transit::Filters& wanted,
+                             const StationSnapshot& station, transit::StopLookup lookup,
+                             int64_t fromEpoch, int ask, int durationMinutes,
+                             const std::function<bool(const transit::Departure&)>& visit) {
+    const std::string url = transit::departuresUrl(provider, station.id.c_str(), station.lat, station.lon,
+                                                   wanted, ask, fromEpoch, durationMinutes, lookup);
+    if (url.empty()) return 0;
+
+    return transitGet(url, 10000, [&](Stream& body) {
+        // Parsed straight from the socket, one departure at a time. The full
+        // answer is far larger than the free heap, so buffering it into a
+        // String could fail outright.
+        BodyReader reader{body};
+        if (transit::readDepartures(provider.dialect, reader, visit) == transit::ReadResult::Malformed) {
+            Serial.printf("Unreadable answer for %s\n", station.name.c_str());
+            return false;
+        }
+        return true;
+    });
+}
+
+// How many departures to ask for when only some of them will be used: those
+// of chosen lines, or one of each line. The answer is read piece by piece,
+// so this costs time but no memory; a busy stop has about this many an hour.
+static int wideAskFor(const transit::Provider& provider) {
+    return provider.dialect == transit::Dialect::Motis ? WIDE_ASK_MOTIS : WIDE_ASK_HAFAS;
+}
 
 // Ask the active source for one station's board, into fetchBatch.
 // Returns what transitGet() returns; *count is how many departures were read.
@@ -2278,23 +2552,22 @@ static int fetchStationBoard(const transit::Provider& provider, const transit::F
     int ask = wanted_count;
     if (provider.dialect == transit::Dialect::Motis) ask += MOTIS_DUPLICATE_MARGIN;
     if (ask > FETCH_BATCH_MAX) ask = FETCH_BATCH_MAX;
+    int duration = BVG_DEPARTURE_DURATION;
 
-    const std::string url = transit::departuresUrl(provider, station.id.c_str(), station.lat, station.lon,
-                                                   wanted, ask, fromEpoch, BVG_DEPARTURE_DURATION, lookup);
-    if (url.empty()) return 0;
+    // With some lines chosen, the next departures of this stop may all be
+    // others: ask for more, and further ahead, and keep the chosen ones.
+    const transit::StationFilter& filter = station.filter;
+    const size_t enough = (size_t)ask;
+    if (!filter.empty()) {
+        ask = wideAskFor(provider);
+        duration = WIDE_DEPARTURE_DURATION;
+    }
 
-    return transitGet(url, 10000, [&](Stream& body) {
-        // Parsed straight from the socket, keeping only the fields that get
-        // drawn. The full answer for several stations is far larger than the
-        // free heap, so buffering it into a String could fail outright.
-        JsonDocument doc;
-        const DeserializationError err = transit::readDepartures(provider.dialect, body, doc);
-        if (err) {
-            Serial.printf("JSON parse error for %s: %s\n", station.name.c_str(), err.c_str());
-            return false;
-        }
-        *count = transit::extractDepartures(provider.dialect, doc, fetchBatch, FETCH_BATCH_MAX);
-        return true;
+    return requestDepartures(provider, wanted, station, lookup, fromEpoch, ask, duration,
+                             [&](const transit::Departure& departure) {
+        if (!filter.shows(departure)) return true;
+        fetchBatch[(*count)++] = departure;
+        return *count < (filter.empty() ? (size_t)FETCH_BATCH_MAX : enough);
     });
 }
 
@@ -2330,6 +2603,7 @@ void fetchDepartures() {
         lastProvider = &provider;
         rateLimited = false;
         positionLookupFails = false;
+        lastRound = Round::None;
     }
 
     if (rateLimited) {
@@ -2357,8 +2631,7 @@ void fetchDepartures() {
     StationSnapshot stops[MAX_STATIONS];
     int stopCount = 0;
     for (int i = 0; i < stationCount && i < MAX_STATIONS; i++) {
-        stops[stopCount++] = {stations[i].id, stations[i].name, stations[i].walkTime,
-                              stations[i].lat, stations[i].lon, stations[i].idStale};
+        stops[stopCount++] = snapshotOf(stations[i]);
     }
 
     int perStation = depCountSetting;
@@ -2405,6 +2678,16 @@ void fetchDepartures() {
             continue;
         }
 
+        // Of the transport types that are switched on, those this station's
+        // chosen lines have. None: it has nothing to show, and that is an
+        // answer that needs no request.
+        const transit::Filters stationWanted = station.filter.narrow(wanted);
+        if (!stationWanted.any()) {
+            settled[s] = true;
+            anySuccess = true;
+            continue;
+        }
+
         // Small delay between multi-station fetches to avoid rate limiting
         if (asked++ > 0) idle(200);
 
@@ -2418,7 +2701,7 @@ void fetchDepartures() {
         transit::StopLookup lookup = (station.idStale && located) ? transit::StopLookup::ByPosition
                                                                   : transit::StopLookup::ById;
         size_t got = 0;
-        int code = fetchStationBoard(provider, wanted, station, lookup, from, perStationPool, &got);
+        int code = fetchStationBoard(provider, stationWanted, station, lookup, from, perStationPool, &got);
         esp_task_wdt_reset();  // multi-station polls can approach the WDT window
 
         if (code == 404 && provider.dialect == transit::Dialect::Motis &&
@@ -2428,7 +2711,7 @@ void fetchDepartures() {
             // has the year in it). The ID is then gone for good, but the stop
             // is still where it was: ask for the board at its position, and
             // keep doing so until the station is looked up again.
-            code = fetchStationBoard(provider, wanted, station, transit::StopLookup::ByPosition,
+            code = fetchStationBoard(provider, stationWanted, station, transit::StopLookup::ByPosition,
                                      from, perStationPool, &got);
             esp_task_wdt_reset();
             if (code == HTTP_CODE_OK) {
@@ -2473,6 +2756,7 @@ void fetchDepartures() {
     }
 
     if (!anySuccess) {
+        lastRound = Round::Failed;
         Serial.println("All stations failed — keeping previous departures");
         return;
     }
@@ -2495,6 +2779,8 @@ void fetchDepartures() {
             for (size_t i = 0; i < boardPoolCount; i++) {
                 if (boardPool[i].station != previous) continue;
                 if (boardPool[i].when < now - DEPARTED_GRACE_SECONDS) continue;
+                // The choice of lines may have changed since.
+                if (!stops[s].filter.shows(boardPool[i])) continue;
                 transit::Departure dep = boardPool[i];
                 dep.station = (uint8_t)s;
                 dep.walkMinutes = (uint8_t)constrain(stops[s].walkTime, 0, 255);
@@ -2509,8 +2795,52 @@ void fetchDepartures() {
     for (int s = 0; s < MAX_STATIONS; s++) boardStationIds[s] = (s < stopCount) ? stops[s].id : String();
     boardFilters = wanted;
     showBoard(true);
+    lastRound = Round::Answered;
     lastSuccessfulFetch = millis();
     Serial.printf("Departures fetched: %u, on the board: %d\n", (unsigned)mergedCount, departureCount);
+}
+
+// Which lines leave from the saved station jobParam within the next hour?
+void runStationLines() {
+    jobResult = "null";
+    if (WiFi.status() != WL_CONNECTED) {
+        jobHttpCode = 503;
+        return;
+    }
+    const transit::Provider& provider = *activeProvider;
+    StationSnapshot station;
+    bool found = false;
+    for (int i = 0; i < stationCount && !found; i++) {
+        if (stations[i].id != jobParam) continue;
+        station = snapshotOf(stations[i]);
+        found = true;
+    }
+    if (!found || !transit::idFitsDialect(station.id.c_str(), provider.dialect)) {
+        jobHttpCode = 404;
+        return;
+    }
+
+    // Every transport type, also those that are switched off: what is chosen
+    // here should not depend on them.
+    const transit::Filters all;
+    const transit::StopLookup lookup =
+        (station.idStale && transit::hasPosition(station.lat, station.lon))
+            ? transit::StopLookup::ByPosition : transit::StopLookup::ById;
+    transit::LineCollector lines;
+    int code = requestDepartures(provider, all, station, lookup, (int64_t)time(nullptr),
+                                 wideAskFor(provider), WIDE_DEPARTURE_DURATION,
+                                 [&lines](const transit::Departure& departure) {
+        lines.add(departure);
+        return true;
+    });
+    if (code == TRANSIT_BAD_BODY) code = 500;
+    else if (code <= 0) code = 502;
+    jobHttpCode = code;
+    if (code != 200) return;
+    JsonDocument doc;
+    lines.write(doc);
+    jobResult = "";
+    serializeJson(doc, jobResult);
 }
 
 // A fetch stamps each departure with its time. What the panel shows is
@@ -2536,7 +2866,13 @@ void refreshBoard() {
 void presentFrame() {
     static unsigned long lastFullRefresh = 0;
     const unsigned long nowMs = millis();
-    const bool all = panelStale || nowMs - lastFullRefresh >= PANEL_REFRESH_INTERVAL;
+    // For a display that hangs upside down. `shownFrame` stays upright: the
+    // portal's preview shows what a viewer sees.
+    static bool lastRotated = false;
+    const bool rotated = rotateDisplay;
+    const bool all = panelStale || rotated != lastRotated ||
+                     nowMs - lastFullRefresh >= PANEL_REFRESH_INTERVAL;
+    lastRotated = rotated;
     if (all) lastFullRefresh = nowMs;
     panelStale = false;
 
@@ -2549,12 +2885,8 @@ void presentFrame() {
             const bool differs = next[i] != current[i];
             if (!differs && !all) continue;
             changed = changed || differs;
-#ifdef PANEL_ROTATE_180
-            // For a display that hangs upside down (build flag, see README).
-            panel::drawPixel(display::kWidth - 1 - x, display::kHeight - 1 - y, next[i]);
-#else
-            panel::drawPixel(x, y, next[i]);
-#endif
+            if (rotated) panel::drawPixel(display::kWidth - 1 - x, display::kHeight - 1 - y, next[i]);
+            else panel::drawPixel(x, y, next[i]);
         }
     }
     if (changed || all) panel::show();
@@ -2562,6 +2894,103 @@ void presentFrame() {
     xSemaphoreTake(frameLock, portMAX_DELAY);
     shownFrame = frame;
     xSemaphoreGive(frameLock);
+}
+
+// A QR code for `text`. Working one out takes a moment and the screens are
+// redrawn many times a second, so the last one is kept.
+static const display::QrCode& qrCodeFor(const String& text) {
+    static String current;
+    static display::QrCode code;
+    if (text != current) {
+        current = text;
+        code = display::QrCode();
+        display::makeQrCode(text.c_str(), &code);
+    }
+    return code;
+}
+
+// Says why there are no departures to show, and what to do about it.
+static void renderBoardNote(const display::Settings& settings) {
+    core::BoardFacts facts;
+    facts.wifi = (WiFi.status() == WL_CONNECTED);
+    facts.clock = ntpSynced;
+    facts.stations = stationCount;
+    for (int i = 0; i < stationCount; i++) {
+        if (transit::idFitsDialect(stations[i].id.c_str(), activeProvider->dialect)) facts.usableStations++;
+    }
+    facts.anyProduct = filters.any();
+    facts.answered = (lastRound == Round::Answered);
+    facts.failed = (lastRound == Round::Failed);
+
+    const display::Color color = display::messageColor(settings);
+    const String ip = WiFi.localIP().toString();
+    // At most 25 characters per line, 18 next to a QR code.
+    const char* first = "";
+    const char* second = nullptr;
+    switch (core::boardNote(facts)) {
+        case core::BoardNote::NoWifi:
+            first = "Kein WLAN, suche weiter:";
+            second = wifiSSID.c_str();
+            break;
+        case core::BoardNote::NoClock:
+            first = "Warte auf die Uhrzeit...";
+            break;
+        case core::BoardNote::NoStation: {
+            // The next step is in the portal: a phone gets there by camera.
+            const char* const lines[] = { "Station suchen:", ip.c_str() };
+            display::drawQrMessage(frame, qrCodeFor(portalUrl()), lines, 2, color);
+            presentFrame();
+            return;
+        }
+        case core::BoardNote::OtherSource:
+            first = "Stationen neu zuordnen:";
+            second = ip.c_str();
+            break;
+        case core::BoardNote::AllFiltered:
+            first = "Alle Verkehrsmittel";
+            second = "sind ausgeschaltet";
+            break;
+        case core::BoardNote::NoDepartures:
+            first = "Zurzeit keine Abfahrten";
+            break;
+        case core::BoardNote::Unreachable:
+            first = "Fahrplan antwortet nicht";
+            second = "Neuer Versuch gleich";
+            break;
+        case core::BoardNote::Waiting:
+            first = "Lade Abfahrten...";
+            break;
+    }
+    const char* const lines[] = { first, second };
+    display::drawMessage(frame, lines, second ? 2 : 1, color);
+    presentFrame();
+}
+
+// While somebody holds the buttons for a factory reset: say so, and count
+// down. True if that is what the panel shows now.
+bool renderResetCountdown() {
+    const uint32_t held = resetHeldFor;
+    if (held < 1000 || held >= RESET_HOLD_TIME) return false;
+    const String countdown = "Werksreset in " + String((RESET_HOLD_TIME - held + 999) / 1000) + " s";
+    const char* const lines[] = { countdown.c_str(), "Loslassen: abbrechen" };
+    display::drawMessage(frame, lines, 2, display::rgb(255, 0, 0));
+    presentFrame();
+    return true;
+}
+
+// The pictures to check a freshly wired panel with, one after the other.
+// True while they run.
+bool renderTestPicture() {
+    const unsigned long since = testPictureSince;
+    if (since == 0) return false;
+    const unsigned long step = (millis() - since) / TEST_PICTURE_STEP;
+    if (step >= (unsigned long)display::kTestPatternSteps * TEST_PICTURE_ROUNDS) {
+        testPictureSince = 0;
+        return false;
+    }
+    display::drawTestPattern(frame, (int)(step % display::kTestPatternSteps));
+    presentFrame();
+    return true;
 }
 
 // `steady` draws everything that blinks in its lit state: for a picture that
@@ -2573,11 +3002,20 @@ void renderDisplay(bool steady) {
     const int rows = display::rowsFor(settings.style);
     const unsigned long nowMs = millis();
 
+    if (renderResetCountdown()) return;
+    if (noticeText.length() > 0) {
+        if (nowMs - noticeSince < NOTICE_DURATION) {
+            renderTextCentered(noticeText.c_str(), display::messageColor(settings));
+            return;
+        }
+        noticeText = "";
+    }
+
     // `departures` is what showBoard() put on the board: once a second it
     // picks what is still to come and brings the minutes up to date, so the
     // countdown runs between two polls and a vehicle that has left drops off.
     if (departureCount == 0) {
-        renderTextCentered("Warte auf Daten...", display::messageColor(settings));
+        renderBoardNote(settings);
         return;
     }
 
@@ -2652,7 +3090,7 @@ void renderDisplay(bool steady) {
 // would stay dark for all of that time whenever the request starts in the
 // dark half of the blink.
 void showSteadyFrame() {
-    if (appMode != MODE_RUNNING || displaySleeping) return;
+    if (appMode != MODE_RUNNING || power.isDark() || testPictureSince != 0) return;
     // The board is not kept up to date while the display sleeps or loop() is
     // busy. This picture stays for seconds, so it must not show last night's
     // departures on the morning's first request.
@@ -2668,16 +3106,20 @@ void renderTextCentered(const char* text, uint16_t color) {
 }
 
 void renderSetupScreen() {
-    // The middle line alternates every two seconds between the address to
-    // open and the name of the hotspot to join.
+    if (renderResetCountdown()) return;
+    const display::Color color = display::messageColor(displaySettings);
+    // With a saved network this is not the first setup but a network that
+    // cannot be reached: every other time, say which.
+    if (wifiSSID.length() > 0 && (millis() / 4000) % 2 == 1) {
+        const char* const lines[] = { "WLAN nicht erreichbar:", wifiSSID.c_str(), "Suche weiter..." };
+        display::drawMessage(frame, lines, 3, color);
+        presentFrame();
+        return;
+    }
+    // The code joins the hotspot; the phone then opens the portal by itself.
     const String address = WiFi.softAPIP().toString();
-    const bool showAddress = (millis() / 2000) % 2 == 0;
-    const char* const lines[] = {
-        "Abfahrtsmonitor",
-        showAddress ? address.c_str() : "WiFi: " AP_SSID,
-        "Setup via Browser",
-    };
-    display::drawMessage(frame, lines, 3, display::messageColor(displaySettings));
+    const char* const lines[] = { "WLAN beitreten:", AP_SSID, address.c_str() };
+    display::drawQrMessage(frame, qrCodeFor("WIFI:T:nopass;S:" AP_SSID ";;"), lines, 3, color);
     presentFrame();
 }
 
@@ -2708,8 +3150,18 @@ void loadSettings() {
     scrollEnabled = prefs.getBool("scrollOn", false);
     scrollSpeedSetting = constrain(prefs.getInt("scrollSpd", 3000), 1000, 10000);
     sleepEnabled = prefs.getBool("sleepOn", false);
-    sleepStartHour = constrain(prefs.getInt("sleepStart", 22), 0, 23);
-    sleepEndHour = constrain(prefs.getInt("sleepEnd", 6), 0, 23);
+    // One night for every day is how older firmware stored it; the plan with
+    // a night per weekday, once there is one, says the rest.
+    for (core::Night& night : nightPlan.days) {
+        night.start = constrain(prefs.getInt("sleepStart", 22), 0, 23);
+        night.end = constrain(prefs.getInt("sleepEnd", 6), 0, 23);
+    }
+    if (prefs.isKey("nightPlan")) {
+        core::parseNightPlan(prefs.getString("nightPlan", "").c_str(), &nightPlan);
+    }
+    nightDim = prefs.getBool("nightDim", false);
+    nightBrightness = constrain(prefs.getInt("nightBri", 15), MIN_BRIGHTNESS, MAX_BRIGHTNESS);
+    rotateDisplay = prefs.getBool("rotate180", ROTATE_DEFAULT);
     // Clamped on load too: a value saved by firmware without the limit must
     // not keep drawing more current than the power path is rated for.
     brightnessSetting = constrain(prefs.getInt("brightness", 80), MIN_BRIGHTNESS, MAX_BRIGHTNESS);
@@ -2758,6 +3210,16 @@ void loadSettings() {
         stations[loaded].lat = lat;
         stations[loaded].lon = lon;
         stations[loaded].idStale = false;
+        // Absent as long as nothing was chosen.
+        stations[loaded].filter = transit::StationFilter();
+        if (prefs.isKey(("st_ln_" + String(i)).c_str())) {
+            const String lines = prefs.getString(("st_ln_" + String(i)).c_str(), "");
+            const String hidden = prefs.getString(("st_hd_" + String(i)).c_str(), "");
+            if (transit::isValidStationFilter(lines.c_str(), hidden.c_str())) {
+                stations[loaded].filter.lines = lines.c_str();
+                stations[loaded].filter.hidden = hidden.c_str();
+            }
+        }
         loaded++;
     }
     stationCount = loaded;
@@ -2776,8 +3238,15 @@ void saveSettings() {
     prefs.putBool("scrollOn", scrollEnabled);
     prefs.putInt("scrollSpd", scrollSpeedSetting);
     prefs.putBool("sleepOn", sleepEnabled);
-    prefs.putInt("sleepStart", sleepStartHour);
-    prefs.putInt("sleepEnd", sleepEndHour);
+    // Monday's hours under the old names, for an older firmware to find.
+    prefs.putInt("sleepStart", nightPlan.days[1].start);
+    prefs.putInt("sleepEnd", nightPlan.days[1].end);
+    char nights[core::kNightPlanTextBytes];
+    core::formatNightPlan(nightPlan, nights);
+    prefs.putString("nightPlan", nights);
+    prefs.putBool("nightDim", nightDim);
+    prefs.putInt("nightBri", nightBrightness);
+    prefs.putBool("rotate180", rotateDisplay);
     prefs.putInt("brightness", brightnessSetting);
     prefs.putString("apiHost", apiHost);
 
@@ -2803,6 +3272,13 @@ void saveSettings() {
         prefs.putInt(("st_wt_" + String(i)).c_str(), stations[i].walkTime);
         prefs.putFloat(("st_la_" + String(i)).c_str(), stations[i].lat);
         prefs.putFloat(("st_lo_" + String(i)).c_str(), stations[i].lon);
+        if (stations[i].filter.empty()) {
+            prefs.remove(("st_ln_" + String(i)).c_str());
+            prefs.remove(("st_hd_" + String(i)).c_str());
+        } else {
+            prefs.putString(("st_ln_" + String(i)).c_str(), stations[i].filter.lines.c_str());
+            prefs.putString(("st_hd_" + String(i)).c_str(), stations[i].filter.hidden.c_str());
+        }
     }
     // Drop the entries of stations that were removed, so their data does not
     // stay in flash and cannot come back through a damaged counter.
@@ -2812,6 +3288,8 @@ void saveSettings() {
         prefs.remove(("st_wt_" + String(i)).c_str());
         prefs.remove(("st_la_" + String(i)).c_str());
         prefs.remove(("st_lo_" + String(i)).c_str());
+        prefs.remove(("st_ln_" + String(i)).c_str());
+        prefs.remove(("st_hd_" + String(i)).c_str());
     }
     prefs.end();
 }

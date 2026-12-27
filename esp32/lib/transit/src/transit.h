@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <vector>
 
 namespace transit {
 
@@ -148,27 +149,143 @@ struct Departure {
                                       // has none; only used to spot duplicates
     uint16_t runTag;                  // ...and its letters, as a tag to compare; 0 if none
     // Not from the source: filled in by whoever merges several stations into
-    // one board, read by selectBoard(). extractDepartures() leaves both 0.
+    // one board, read by selectBoard(). parseDeparture() leaves both 0.
     uint8_t station;                  // which of the board's stations this leaves from
     uint8_t walkMinutes;              // how long it takes to get there
 };
 
-void departuresFilter(Dialect dialect, JsonDocument& filter);
+// Which fields of one departure are kept while an answer is read.
+void departureFilter(Dialect dialect, JsonDocument& filter);
 
-// Read a departures response, keeping only the fields extractDepartures()
-// uses. TInput is whatever ArduinoJson can read: an Arduino Stream on the
-// device, a string in the tests.
-template <typename TInput>
-DeserializationError readDepartures(Dialect dialect, TInput&& input, JsonDocument& doc) {
+// One departure as the service sent it, reduced to those fields. False for an
+// entry without a usable time: a row that cannot say when it leaves would
+// otherwise be drawn as leaving now.
+bool parseDeparture(Dialect dialect, JsonObjectConst item, Departure& out);
+
+// The name of the list the departures stand in, quotes included.
+const char* departureListKey(Dialect dialect);
+
+enum class ReadResult : uint8_t {
+    Complete,   // read to the end of the list
+    Stopped,    // the visitor had enough
+    Malformed   // no list of departures, or it breaks off
+};
+
+// Read a departures answer one entry at a time and hand each to
+// `visit(const Departure&)`, in the order the source sent them, until it
+// returns false. Only one entry is ever held in memory, so a long answer
+// (a busy stop of which only one line is wanted) costs time but no heap.
+//
+// TReader is what ArduinoJson calls a custom reader: `int read()` returns the
+// next byte or -1, `size_t readBytes(char*, size_t)` reads several. main.cpp
+// wraps a Stream in one, the tests a string.
+template <typename TReader, typename TVisitor>
+ReadResult readDepartures(Dialect dialect, TReader& in, TVisitor visit) {
+    // Find the list. The key starts with a quote and has none inside until
+    // its last character, so a mismatch can only restart at the current byte.
+    const char* const key = departureListKey(dialect);
+    size_t matched = 0;
+    while (key[matched] != '\0') {
+        const int c = in.read();
+        if (c < 0) return ReadResult::Malformed;
+        if (c == key[matched]) matched++;
+        else matched = (c == key[0]) ? 1 : 0;
+    }
+    auto next = [&in]() {
+        int c;
+        do { c = in.read(); } while (c == ' ' || c == '\t' || c == '\r' || c == '\n');
+        return c;
+    };
+    if (next() != ':' || next() != '[') return ReadResult::Malformed;
+
     JsonDocument filter;
-    departuresFilter(dialect, filter);
-    return deserializeJson(doc, input, DeserializationOption::Filter(filter));
+    departureFilter(dialect, filter);
+    // The first byte of an entry is read here, to tell an empty list from
+    // one that has something in it, and given back to the parser.
+    struct PutBack {
+        TReader& in;
+        int held;
+        int read() {
+            if (held < 0) return in.read();
+            const int c = held;
+            held = -1;
+            return c;
+        }
+        size_t readBytes(char* buffer, size_t length) {
+            size_t n = 0;
+            for (; n < length; n++) {
+                const int c = read();
+                if (c < 0) break;
+                buffer[n] = (char)c;
+            }
+            return n;
+        }
+    };
+    int c = next();
+    if (c == ']') return ReadResult::Complete;
+    for (;;) {
+        if (c != '{') return ReadResult::Malformed;
+        PutBack entry{in, c};
+        JsonDocument doc;
+        if (deserializeJson(doc, entry, DeserializationOption::Filter(filter))) return ReadResult::Malformed;
+        Departure departure;
+        if (parseDeparture(dialect, doc.as<JsonObjectConst>(), departure) && !visit(departure)) {
+            return ReadResult::Stopped;
+        }
+        c = next();
+        if (c == ']') return ReadResult::Complete;
+        if (c != ',') return ReadResult::Malformed;
+        c = next();
+    }
 }
 
-// Copy up to `capacity` departures out of a parsed response, in the order the
-// source sent them. Entries without a usable time are skipped: a row that
-// cannot say when it leaves would otherwise be drawn as leaving now.
-size_t extractDepartures(Dialect dialect, const JsonDocument& doc, Departure* out, size_t capacity);
+// ===== What a station shows =====
+
+// The lines and destinations the owner picked for one station. Kept as the
+// two texts that are stored and sent by the configuration page:
+//
+//   lines    one line per row, "U2<TAB>subway" (the product may be missing).
+//            Only these are shown; empty: every line.
+//   hidden   one destination per row, "U2<TAB>Pankow". These are left out.
+//
+// Lines are chosen, destinations are ruled out, on purpose: a service that
+// ends short of its usual terminus has a destination nobody has seen before,
+// and it has to show up. Hiding a train by accident is a missed train.
+struct StationFilter {
+    std::string lines;
+    std::string hidden;
+
+    bool empty() const { return lines.empty() && hidden.empty(); }
+    bool shows(const Departure& departure) const;
+    // The transport types worth asking for: those of `base` that one of the
+    // chosen lines has. `base` itself if no line is chosen or one of them
+    // does not say what it is.
+    Filters narrow(const Filters& base) const;
+};
+constexpr size_t FILTER_LINES_MAX = 512;    // bytes
+constexpr size_t FILTER_HIDDEN_MAX = 1024;  // bytes
+
+// Can the two texts be stored as a StationFilter? Checks length and shape.
+bool isValidStationFilter(const char* lines, const char* hidden);
+
+// Collects which lines leave from a station and where to, for the page that
+// lets the owner choose among them.
+class LineCollector {
+public:
+    void add(const Departure& departure);
+    // [{"line":"U2","product":"subway","directions":["Pankow","Ruhleben"]}]
+    void write(JsonDocument& out) const;
+
+private:
+    static constexpr size_t MAX_LINES = 80;
+    static constexpr size_t MAX_DIRECTIONS = 12;  // per line
+    struct Line {
+        std::string name;
+        std::string product;
+        std::vector<std::string> directions;
+    };
+    std::vector<Line> lines_;
+};
 
 // Transitous merges overlapping feeds, so one train can appear twice — once
 // from the operator's feed and once from the national one, with the

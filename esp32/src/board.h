@@ -55,8 +55,11 @@
 #define OE_PIN  15
 #define CLK_PIN 16
 
-// Held for RESET_HOLD_TIME, this button resets the device to factory state.
-#define RESET_BUTTON_PIN 0
+// The buttons (see lib/core/src/core_buttons.h). This board has one that can
+// be used: a tap switches the display on or off, and held for
+// RESET_HOLD_TIME it resets the device to factory state.
+#define UP_BUTTON_PIN -1
+#define DOWN_BUTTON_PIN 0
 #define RESET_BUTTON_NAME "BOOT"
 
 #define PANEL_DRIVER_DEFAULT PANEL_DRIVER_I2S_DMA
@@ -87,11 +90,14 @@
 #define OE_PIN  14
 #define CLK_PIN 2
 
-// The DOWN button (GPIO 7, next to UP on GPIO 6). Both connect to ground
+// The buttons (see lib/core/src/core_buttons.h): UP switches the display on
+// or off, DOWN changes the brightness, and both together, held for
+// RESET_HOLD_TIME, reset the device to factory state. They connect to ground
 // when pressed and have no pull-up of their own. BOOT (GPIO 0) is not used:
 // it cannot be reached once the board sits in the enclosure.
-#define RESET_BUTTON_PIN 7
-#define RESET_BUTTON_NAME "DOWN"
+#define UP_BUTTON_PIN 6
+#define DOWN_BUTTON_PIN 7
+#define RESET_BUTTON_NAME "UP + DOWN"
 
 // Not the library the ESP32 DevKit uses: its README advises against it on
 // this very board when WiFi is needed (users report the connection dropping

@@ -36,11 +36,31 @@ static bool contains(const std::string& text, const char* part) {
     return text.find(part) != std::string::npos;
 }
 
+// A string read the way main.cpp reads a socket: byte by byte, once.
+struct TextReader {
+    const char* text;
+    size_t taken = 0;
+    int read() {
+        if (!text[taken]) return -1;
+        return (unsigned char)text[taken++];
+    }
+    size_t readBytes(char* buffer, size_t length) {
+        size_t n = 0;
+        for (; n < length && text[taken]; n++) buffer[n] = text[taken++];
+        return n;
+    }
+};
+
 static size_t parseDepartures(Dialect dialect, const char* json, Departure* out, size_t capacity) {
-    JsonDocument doc;
-    const DeserializationError err = transit::readDepartures(dialect, json, doc);
-    TEST_ASSERT_FALSE_MESSAGE(err, err.c_str());
-    return transit::extractDepartures(dialect, doc, out, capacity);
+    TextReader reader{json};
+    size_t count = 0;
+    const transit::ReadResult result = transit::readDepartures(dialect, reader, [&](const Departure& d) {
+        if (count == capacity) return false;
+        out[count++] = d;
+        return true;
+    });
+    TEST_ASSERT_TRUE(result != transit::ReadResult::Malformed);
+    return count;
 }
 
 // ===== Providers =====
@@ -298,19 +318,22 @@ static void test_capacity_is_respected() {
 }
 
 static void test_filter_keeps_only_what_is_drawn() {
-    JsonDocument doc;
-    TEST_ASSERT_FALSE(transit::readDepartures(Dialect::Motis, MOTIS_STOPTIMES_ALEXANDERPLATZ, doc));
-    JsonObjectConst first = doc["stopTimes"][0];
-    TEST_ASSERT_FALSE(first["routeShortName"].isNull());
-    TEST_ASSERT_TRUE(first["agencyName"].isNull());
-    TEST_ASSERT_TRUE(first["tripFrom"].isNull());
-    TEST_ASSERT_TRUE(first["place"]["name"].isNull());
-    TEST_ASSERT_TRUE(doc["place"].isNull());
+    JsonDocument whole;
+    TEST_ASSERT_FALSE(deserializeJson(whole, MOTIS_STOPTIMES_ALEXANDERPLATZ));
+    std::string entry;
+    serializeJson(whole["stopTimes"][0], entry);
 
-    // The recorded answer is ~20 kB; what stays in memory is a fraction.
+    JsonDocument filter, doc;
+    transit::departureFilter(Dialect::Motis, filter);
+    TEST_ASSERT_FALSE(deserializeJson(doc, entry, DeserializationOption::Filter(filter)));
+    TEST_ASSERT_FALSE(doc["routeShortName"].isNull());
+    TEST_ASSERT_TRUE(doc["agencyName"].isNull());
+    TEST_ASSERT_TRUE(doc["tripFrom"].isNull());
+    TEST_ASSERT_TRUE(doc["place"]["name"].isNull());
+
     std::string kept;
     serializeJson(doc, kept);
-    TEST_ASSERT_TRUE(kept.size() * 5 < strlen(MOTIS_STOPTIMES_ALEXANDERPLATZ));
+    TEST_ASSERT_TRUE(kept.size() * 3 < entry.size());
 }
 
 static void test_duplicates_from_overlapping_feeds_collapse() {
@@ -600,20 +623,136 @@ static void test_entries_without_a_time_are_skipped() {
     TEST_ASSERT_EQUAL_STRING("200", list[0].line);
 }
 
-static void test_unexpected_shapes_yield_nothing() {
-    Departure list[4];
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::Motis, "{}", list, 4));
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::Motis, R"({"error":"unknown feed id"})", list, 4));
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::Motis, R"({"stopTimes":"nope"})", list, 4));
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::Motis, R"({"stopTimes":[1,"x",null,[]]})", list, 4));
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::HafasRest, "[]", list, 4));
-    // A departures answer read in the wrong vocabulary finds nothing rather than garbage.
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::HafasRest, MOTIS_STOPTIMES_ALEXANDERPLATZ, list, 4));
-    TEST_ASSERT_EQUAL_UINT(0, parseDepartures(Dialect::Motis, HAFAS_DEPARTURES_ALEXANDERPLATZ, list, 4));
+static transit::ReadResult readAll(Dialect dialect, const char* json, int* count = nullptr) {
+    TextReader reader{json};
+    int seen = 0;
+    const transit::ReadResult result = transit::readDepartures(dialect, reader, [&](const Departure&) {
+        seen++;
+        return true;
+    });
+    if (count) *count = seen;
+    return result;
+}
 
-    // A body that is cut off (chunk framing, dropped connection) is an error, not an empty board.
+static void test_unexpected_shapes_are_errors() {
+    using transit::ReadResult;
+    // None of these says "nothing leaves here": the board keeps what it has.
+    const char* const motis[] = {
+        "", "{}", R"({"error":"unknown feed id"})", R"({"stopTimes":"nope"})", R"({"stopTimes":null})",
+        R"({"stopTimes":[1,"x",null,[]]})",
+        // In the other service's vocabulary.
+        HAFAS_DEPARTURES_ALEXANDERPLATZ,
+        // Cut off (chunk framing, dropped connection), wherever it happens.
+        R"({"stopTimes")", R"({"stopTimes":[)", R"({"stopTimes":[{"place":{"depart)", R"({"stopTimes":[{})",
+        R"({"stopTimes":[{},)", R"({"stopTimes":[{} {}]})",
+    };
+    for (const char* json : motis) {
+        int count = -1;
+        TEST_ASSERT_TRUE_MESSAGE(readAll(Dialect::Motis, json, &count) == ReadResult::Malformed, json);
+        TEST_ASSERT_EQUAL_INT(0, count);
+    }
+    TEST_ASSERT_TRUE(readAll(Dialect::HafasRest, "[]") == ReadResult::Malformed);
+    TEST_ASSERT_TRUE(readAll(Dialect::HafasRest, MOTIS_STOPTIMES_ALEXANDERPLATZ) == ReadResult::Malformed);
+
+    // These do.
+    TEST_ASSERT_TRUE(readAll(Dialect::HafasRest, R"({"departures":[]})") == ReadResult::Complete);
+    TEST_ASSERT_TRUE(readAll(Dialect::HafasRest, "{ \"departures\" : [ \n ] }") == ReadResult::Complete);
+}
+
+static void test_reading_stops_when_the_visitor_has_enough() {
+    TextReader reader{MOTIS_STOPTIMES_ALEXANDERPLATZ};
+    int seen = 0;
+    const transit::ReadResult result = transit::readDepartures(Dialect::Motis, reader, [&](const Departure&) {
+        return ++seen < 2;
+    });
+    TEST_ASSERT_TRUE(result == transit::ReadResult::Stopped);
+    TEST_ASSERT_EQUAL_INT(2, seen);
+    TEST_ASSERT_TRUE(reader.taken < strlen(MOTIS_STOPTIMES_ALEXANDERPLATZ) / 2);
+}
+
+static Departure leaving(const char* line, const char* product, const char* direction) {
+    Departure d{};
+    snprintf(d.line, sizeof(d.line), "%s", line);
+    snprintf(d.product, sizeof(d.product), "%s", product);
+    snprintf(d.direction, sizeof(d.direction), "%s", direction);
+    return d;
+}
+
+static void test_station_filter_picks_lines_and_drops_destinations() {
+    transit::StationFilter filter;
+    TEST_ASSERT_TRUE(filter.empty());
+    TEST_ASSERT_TRUE(filter.shows(leaving("U2", "subway", "Pankow")));
+
+    filter.lines = "U2\tsubway\n1\ttram\nM4";
+    filter.hidden = "U2\tRuhleben\nM4\tFalkenberg";
+    TEST_ASSERT_FALSE(filter.empty());
+    TEST_ASSERT_TRUE(filter.shows(leaving("U2", "subway", "Pankow")));
+    TEST_ASSERT_FALSE(filter.shows(leaving("U2", "subway", "Ruhleben")));
+    // A short working has a destination nobody could rule out or allow.
+    TEST_ASSERT_TRUE(filter.shows(leaving("U2", "subway", "Olympia-Stadion")));
+    TEST_ASSERT_FALSE(filter.shows(leaving("U21", "subway", "Pankow")));
+    TEST_ASSERT_FALSE(filter.shows(leaving("U", "subway", "Pankow")));
+    TEST_ASSERT_TRUE(filter.shows(leaving("1", "tram", "Bensberg")));
+    TEST_ASSERT_FALSE(filter.shows(leaving("1", "bus", "Bensberg")));
+    TEST_ASSERT_TRUE(filter.shows(leaving("1", "", "Bensberg")));
+    TEST_ASSERT_TRUE(filter.shows(leaving("M4", "tram", "Hackescher Markt")));
+    TEST_ASSERT_FALSE(filter.shows(leaving("M4", "tram", "Falkenberg")));
+
+    // Destinations can be ruled out without choosing lines.
+    filter.lines = "";
+    TEST_ASSERT_TRUE(filter.shows(leaving("S7", "suburban", "Ahrensfelde")));
+    TEST_ASSERT_FALSE(filter.shows(leaving("U2", "subway", "Ruhleben")));
+}
+
+static void test_station_filter_narrows_the_request() {
+    transit::StationFilter filter;
+    Filters base;
+    base.bus = false;
+    TEST_ASSERT_TRUE(filter.narrow(base) == base);
+
+    filter.lines = "U2\tsubway\nM4\ttram\n100\tbus";
+    const Filters wanted = filter.narrow(base);
+    TEST_ASSERT_TRUE(wanted.subway && wanted.tram);
+    TEST_ASSERT_FALSE(wanted.bus);  // switched off for the whole device
+    TEST_ASSERT_FALSE(wanted.suburban || wanted.ferry || wanted.express || wanted.regional);
+
+    // A line that does not say what it is: ask for everything.
+    filter.lines = "U2\tsubway\nX1";
+    TEST_ASSERT_TRUE(filter.narrow(base) == base);
+    filter.lines = "U2\tsubway\nX1\thovercraft";
+    TEST_ASSERT_TRUE(filter.narrow(base) == base);
+}
+
+static void test_station_filter_shape_is_checked() {
+    TEST_ASSERT_TRUE(transit::isValidStationFilter("", ""));
+    TEST_ASSERT_TRUE(transit::isValidStationFilter("U2\tsubway\nM4\ttram", "U2\tS+U Pankow"));
+    TEST_ASSERT_FALSE(transit::isValidStationFilter("U2\r\n", ""));
+    TEST_ASSERT_FALSE(transit::isValidStationFilter("a line name of 24 letters", ""));
+    TEST_ASSERT_FALSE(transit::isValidStationFilter("", ("U2\t" + std::string(72, 'x')).c_str()));
+    TEST_ASSERT_TRUE(transit::isValidStationFilter("", ("U2\t" + std::string(71, 'x')).c_str()));
+    std::string rows;
+    while (rows.size() <= transit::FILTER_LINES_MAX) rows += "U2\tsubway\n";
+    TEST_ASSERT_FALSE(transit::isValidStationFilter(rows.c_str(), ""));
+    TEST_ASSERT_FALSE(transit::isValidStationFilter(nullptr, ""));
+}
+
+static void test_lines_of_a_station_are_collected() {
+    transit::LineCollector collector;
+    collector.add(leaving("U2", "subway", "Pankow"));
+    collector.add(leaving("U2", "subway", "Ruhleben"));
+    collector.add(leaving("U2", "subway", "Pankow"));
+    collector.add(leaving("1", "bus", ""));
+    collector.add(leaving("1", "tram", "Bensberg"));
+    collector.add(leaving("", "tram", "Nowhere"));
     JsonDocument doc;
-    TEST_ASSERT_TRUE(transit::readDepartures(Dialect::Motis, R"({"stopTimes":[{"place":{"depart)", doc));
+    collector.write(doc);
+    std::string json;
+    serializeJson(doc, json);
+    TEST_ASSERT_EQUAL_STRING(
+        R"([{"line":"U2","product":"subway","directions":["Pankow","Ruhleben"]},)"
+        R"({"line":"1","product":"bus","directions":[]},)"
+        R"({"line":"1","product":"tram","directions":["Bensberg"]}])",
+        json.c_str());
 }
 
 static void test_labels_are_cut_on_character_boundaries() {
@@ -1035,7 +1174,12 @@ int main(int, char**) {
     RUN_TEST(test_hafas_departures_are_read);
     RUN_TEST(test_cancelled_hafas_departure_uses_the_timetable);
     RUN_TEST(test_entries_without_a_time_are_skipped);
-    RUN_TEST(test_unexpected_shapes_yield_nothing);
+    RUN_TEST(test_unexpected_shapes_are_errors);
+    RUN_TEST(test_reading_stops_when_the_visitor_has_enough);
+    RUN_TEST(test_station_filter_picks_lines_and_drops_destinations);
+    RUN_TEST(test_station_filter_narrows_the_request);
+    RUN_TEST(test_station_filter_shape_is_checked);
+    RUN_TEST(test_lines_of_a_station_are_collected);
     RUN_TEST(test_labels_are_cut_on_character_boundaries);
     RUN_TEST(test_labels_never_lose_part_of_a_number);
     RUN_TEST(test_overlong_and_malformed_text_stays_valid);

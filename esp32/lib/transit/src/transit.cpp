@@ -602,9 +602,9 @@ const char* productForMode(const char* mode) {
     return "";
 }
 
-void departuresFilter(Dialect dialect, JsonDocument& filter) {
+void departureFilter(Dialect dialect, JsonDocument& filter) {
+    JsonObject item = filter.to<JsonObject>();
     if (dialect == Dialect::Motis) {
-        JsonObject item = filter["stopTimes"].add<JsonObject>();
         item["place"]["departure"] = true;
         item["place"]["scheduledDeparture"] = true;
         item["place"]["cancelled"] = true;
@@ -623,7 +623,6 @@ void departuresFilter(Dialect dialect, JsonDocument& filter) {
         return;
     }
 
-    JsonObject item = filter["departures"].add<JsonObject>();
     item["direction"] = true;
     item["when"] = true;
     item["plannedWhen"] = true;
@@ -633,17 +632,119 @@ void departuresFilter(Dialect dialect, JsonDocument& filter) {
     item["line"]["product"] = true;
 }
 
-size_t extractDepartures(Dialect dialect, const JsonDocument& doc, Departure* out, size_t capacity) {
-    const bool motis = dialect == Dialect::Motis;
-    JsonArrayConst items = doc[motis ? "stopTimes" : "departures"];
+bool parseDeparture(Dialect dialect, JsonObjectConst item, Departure& out) {
+    return dialect == Dialect::Motis ? fromMotis(item, out) : fromHafas(item, out);
+}
 
-    size_t count = 0;
-    for (JsonObjectConst item : items) {
-        if (count >= capacity) break;
-        const bool usable = motis ? fromMotis(item, out[count]) : fromHafas(item, out[count]);
-        if (usable) count++;
+const char* departureListKey(Dialect dialect) {
+    return dialect == Dialect::Motis ? "\"stopTimes\"" : "\"departures\"";
+}
+
+// ===== What a station shows =====
+
+namespace {
+
+// Calls visit(first, firstLength, second, secondLength) for every row of
+// "first<TAB>second<NEWLINE>..." until it returns true; returns whether it
+// did. `second` is empty when a row has no tab.
+template <typename TVisitor>
+bool anyRow(const std::string& text, TVisitor visit) {
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        size_t tab = text.find('\t', start);
+        if (tab == std::string::npos || tab > end) tab = end;
+        const size_t second = tab < end ? tab + 1 : end;
+        if (tab > start && visit(text.data() + start, tab - start, text.data() + second, end - second)) {
+            return true;
+        }
+        start = end + 1;
     }
-    return count;
+    return false;
+}
+
+bool sameText(const char* a, size_t length, const char* b) {
+    return strlen(b) == length && memcmp(a, b, length) == 0;
+}
+
+bool rowsFit(const char* text, size_t maxLength, size_t maxFirst, size_t maxSecond) {
+    if (!text || strlen(text) > maxLength) return false;
+    for (const char* p = text; *p; p++) {
+        if ((unsigned char)*p < 0x20 && *p != '\t' && *p != '\n') return false;
+    }
+    return !anyRow(text, [&](const char*, size_t first, const char*, size_t second) {
+        return first >= maxFirst || second >= maxSecond;
+    });
+}
+
+}  // namespace
+
+bool StationFilter::shows(const Departure& departure) const {
+    if (!lines.empty() &&
+        !anyRow(lines, [&](const char* line, size_t lineLength, const char* product, size_t productLength) {
+            // A tram 1 and a bus 1 at the same stop are two lines.
+            return sameText(line, lineLength, departure.line) &&
+                   (productLength == 0 || departure.product[0] == '\0' ||
+                    sameText(product, productLength, departure.product));
+        })) {
+        return false;
+    }
+    return !anyRow(hidden, [&](const char* line, size_t lineLength, const char* to, size_t toLength) {
+        return sameText(line, lineLength, departure.line) && sameText(to, toLength, departure.direction);
+    });
+}
+
+Filters StationFilter::narrow(const Filters& base) const {
+    if (lines.empty()) return base;
+    Filters wanted;
+    for (const ProductRow& product : PRODUCTS) wanted.*(product.enabled) = false;
+    const bool unknown = anyRow(lines, [&](const char*, size_t, const char* name, size_t length) {
+        for (const ProductRow& product : PRODUCTS) {
+            if (!sameText(name, length, product.product)) continue;
+            wanted.*(product.enabled) = base.*(product.enabled);
+            return false;
+        }
+        return true;  // no product on record, or one this firmware does not know
+    });
+    return unknown ? base : wanted;
+}
+
+bool isValidStationFilter(const char* lines, const char* hidden) {
+    return rowsFit(lines, FILTER_LINES_MAX, LINE_BYTES, PRODUCT_BYTES) &&
+           rowsFit(hidden, FILTER_HIDDEN_MAX, LINE_BYTES, DIRECTION_BYTES);
+}
+
+void LineCollector::add(const Departure& departure) {
+    if (departure.line[0] == '\0') return;
+    Line* line = nullptr;
+    for (Line& known : lines_) {
+        if (known.name == departure.line && known.product == departure.product) {
+            line = &known;
+            break;
+        }
+    }
+    if (!line) {
+        if (lines_.size() >= MAX_LINES) return;
+        lines_.push_back(Line{departure.line, departure.product, {}});
+        line = &lines_.back();
+    }
+    if (departure.direction[0] == '\0' || line->directions.size() >= MAX_DIRECTIONS) return;
+    for (const std::string& known : line->directions) {
+        if (known == departure.direction) return;
+    }
+    line->directions.push_back(departure.direction);
+}
+
+void LineCollector::write(JsonDocument& out) const {
+    JsonArray list = out.to<JsonArray>();
+    for (const Line& line : lines_) {
+        JsonObject entry = list.add<JsonObject>();
+        entry["line"] = line.name;
+        entry["product"] = line.product;
+        JsonArray directions = entry["directions"].to<JsonArray>();
+        for (const std::string& direction : line.directions) directions.add(direction);
+    }
 }
 
 size_t dedupeDepartures(Departure* list, size_t count) {

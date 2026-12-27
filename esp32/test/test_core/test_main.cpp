@@ -6,10 +6,13 @@
 
 #include <initializer_list>
 
+#include "core_board_note.h"
+#include "core_buttons.h"
 #include "core_dimming.h"
 #include "core_http.h"
 #include "core_image.h"
 #include "core_manifest.h"
+#include "core_power.h"
 #include "core_text.h"
 #include "core_time.h"
 #include "core_version.h"
@@ -632,6 +635,174 @@ static void test_station_names_fold_to_ascii() {
     TEST_ASSERT_EQUAL_CHAR('z', core::foldToAscii(0x017E));
 }
 
+// ===== Night plan and on/off =====
+
+static void test_night_runs_over_midnight() {
+    core::NightPlan plan;  // 22 to 6, every day
+    TEST_ASSERT_FALSE(plan.isNight(1, 21));
+    TEST_ASSERT_TRUE(plan.isNight(1, 22));
+    TEST_ASSERT_TRUE(plan.isNight(2, 0));
+    TEST_ASSERT_TRUE(plan.isNight(2, 5));
+    TEST_ASSERT_FALSE(plan.isNight(2, 6));
+    TEST_ASSERT_TRUE(plan.isNight(0, 5));  // Sunday morning is Saturday's night
+    TEST_ASSERT_TRUE(plan.isUniform());
+    TEST_ASSERT_FALSE(plan.isNight(7, 23));
+    TEST_ASSERT_FALSE(plan.isNight(1, 24));
+}
+
+static void test_each_day_has_its_own_night() {
+    core::NightPlan plan;
+    // Sunday to Thursday 22-6, Friday none, Saturday from midnight-ish: 1-9
+    TEST_ASSERT_TRUE(core::parseNightPlan("22-6,22-6,22-6,22-6,22-6,-,1-9", &plan));
+    TEST_ASSERT_FALSE(plan.isUniform());
+    TEST_ASSERT_TRUE(plan.isNight(5, 3));    // Friday morning: Thursday's night
+    TEST_ASSERT_FALSE(plan.isNight(5, 23));  // Friday evening: none
+    TEST_ASSERT_FALSE(plan.isNight(6, 0));
+    TEST_ASSERT_TRUE(plan.isNight(6, 1));
+    TEST_ASSERT_TRUE(plan.isNight(6, 8));
+    TEST_ASSERT_FALSE(plan.isNight(6, 9));
+    TEST_ASSERT_FALSE(plan.isNight(0, 3));   // Saturday's was over at 9
+    // Equal hours are no night, as before there were nights per day.
+    TEST_ASSERT_TRUE(core::parseNightPlan("6-6,6-6,6-6,6-6,6-6,6-6,6-6", &plan));
+    for (int h = 0; h < 24; h++) TEST_ASSERT_FALSE(plan.isNight(3, h));
+}
+
+static void test_night_plan_text() {
+    core::NightPlan plan;
+    char text[core::kNightPlanTextBytes];
+    core::formatNightPlan(plan, text);
+    TEST_ASSERT_EQUAL_STRING("22-6,22-6,22-6,22-6,22-6,22-6,22-6", text);
+    for (core::Night& n : plan.days) { n.start = 23; n.end = 10; }
+    core::formatNightPlan(plan, text);  // the longest there is
+    TEST_ASSERT_EQUAL_UINT(core::kNightPlanTextBytes - 1, strlen(text));
+    core::NightPlan again;
+    TEST_ASSERT_TRUE(core::parseNightPlan(text, &again));
+    TEST_ASSERT_EQUAL_UINT8(10, again.days[6].end);
+
+    const char* const bad[] = {"", "22-6", "22-6,22-6,22-6,22-6,22-6,22-6", "24-6,-,-,-,-,-,-",
+                               "-,-,-,-,-,-,-,", "-,-,-,-,-,-,-,-", "2-,-,-,-,-,-,-", "222-6,-,-,-,-,-,-",
+                               "a-6,-,-,-,-,-,-", " -,-,-,-,-,-,-"};
+    for (const char* t : bad) TEST_ASSERT_FALSE_MESSAGE(core::parseNightPlan(t, &again), t);
+    TEST_ASSERT_EQUAL_UINT8(10, again.days[6].end);
+    TEST_ASSERT_FALSE(core::parseNightPlan(nullptr, &again));
+}
+
+static void test_switch_and_night_together() {
+    using core::Light;
+    core::PowerSwitch power;
+    TEST_ASSERT_TRUE(power.light() == Light::Normal);
+    power.update(true, false);
+    TEST_ASSERT_TRUE(power.light() == Light::NightOff);
+    TEST_ASSERT_TRUE(power.isDark());
+
+    // Switched on at night: lit until that night is over, dark the next.
+    power.toggle();
+    TEST_ASSERT_TRUE(power.light() == Light::Normal);
+    power.update(true, false);
+    TEST_ASSERT_TRUE(power.light() == Light::Normal);
+    power.update(false, false);
+    power.update(true, false);
+    TEST_ASSERT_TRUE(power.light() == Light::NightOff);
+
+    // Switched off: stays off through the morning.
+    power.set(false);
+    power.update(false, false);
+    TEST_ASSERT_TRUE(power.light() == Light::Off);
+    power.toggle();
+    TEST_ASSERT_TRUE(power.light() == Light::Normal);
+
+    // A dim night is lit: the button darkens it, and then lights it fully.
+    power.update(true, true);
+    TEST_ASSERT_TRUE(power.light() == Light::Dimmed);
+    TEST_ASSERT_FALSE(power.isDark());
+    power.toggle();
+    TEST_ASSERT_TRUE(power.light() == Light::Off);
+    power.toggle();
+    TEST_ASSERT_TRUE(power.light() == Light::Normal);
+}
+
+// ===== Buttons =====
+
+// Polls every 10 ms from `from` until `to`; returns the last event seen.
+static core::Buttons::Event hold(core::Buttons& b, bool up, bool down, uint32_t from, uint32_t to) {
+    core::Buttons::Event last = core::Buttons::None;
+    for (uint32_t t = from; t != to; t += 10) {
+        const core::Buttons::Event e = b.poll(up, down, t);
+        if (e != core::Buttons::None) last = e;
+    }
+    return last;
+}
+
+static void test_button_taps() {
+    using core::Buttons;
+    Buttons b(true, 5000);
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, false, 0, 200));
+    TEST_ASSERT_EQUAL(Buttons::Toggle, hold(b, false, false, 200, 400));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, true, 400, 600));
+    TEST_ASSERT_EQUAL(Buttons::Dim, hold(b, false, false, 600, 800));
+    // A bounce of 20 ms is no tap, and neither is leaning on the button.
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, false, 800, 820));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 820, 1000));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, true, 1000, 9000));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 9000, 9200));
+}
+
+static void test_reset_needs_both_buttons() {
+    using core::Buttons;
+    Buttons b(true, 5000);
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 0, 4900));
+    TEST_ASSERT_TRUE(b.resetHeldMs(4900) > 4000);
+    // Let go in time: no reset, and no tap either.
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, false, 4900, 5200));
+    TEST_ASSERT_EQUAL_UINT32(0, b.resetHeldMs(5200));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 5200, 5400));
+    TEST_ASSERT_EQUAL(Buttons::Reset, hold(b, true, true, 6000, 11100));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 11100, 20000));  // once
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 20000, 20200));
+    // Works across the wrap of millis().
+    Buttons w(true, 5000);
+    TEST_ASSERT_EQUAL(Buttons::Reset, hold(w, true, true, (uint32_t)-2000, 3100));
+}
+
+static void test_board_with_one_button() {
+    using core::Buttons;
+    Buttons b(false, 5000);
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, true, true, 0, 200));
+    TEST_ASSERT_EQUAL(Buttons::Toggle, hold(b, true, false, 200, 400));
+    TEST_ASSERT_EQUAL(Buttons::Reset, hold(b, false, true, 400, 5500));
+    TEST_ASSERT_EQUAL(Buttons::None, hold(b, false, false, 5500, 5700));
+}
+
+static void test_dim_button_goes_round() {
+    int seen[5];
+    int value = 230;
+    for (int& s : seen) s = value = core::nextBrightness(value, 230);
+    const int expected[] = {150, 80, 40, 15, 230};
+    TEST_ASSERT_EQUAL_INT_ARRAY(expected, seen, 5);
+    TEST_ASSERT_EQUAL_INT(80, core::nextBrightness(100, 230));
+    TEST_ASSERT_EQUAL_INT(230, core::nextBrightness(5, 230));
+}
+
+static void test_board_note_names_the_cause() {
+    using core::BoardNote;
+    core::BoardFacts f;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::NoWifi);
+    f.wifi = true;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::NoStation);
+    f.stations = 2;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::OtherSource);
+    f.usableStations = 1;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::NoClock);
+    f.clock = true;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::Waiting);
+    f.answered = true;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::NoDepartures);
+    f.failed = true;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::Unreachable);
+    f.anyProduct = false;
+    TEST_ASSERT_TRUE(core::boardNote(f) == BoardNote::AllFiltered);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_epoch_reference_points);
@@ -663,5 +834,14 @@ int main() {
     RUN_TEST(test_dimming_keeps_a_dark_blue_blue_and_apart_from_white);
     RUN_TEST(test_dimmed_colours_keep_their_hue);
     RUN_TEST(test_station_names_fold_to_ascii);
+    RUN_TEST(test_night_runs_over_midnight);
+    RUN_TEST(test_each_day_has_its_own_night);
+    RUN_TEST(test_night_plan_text);
+    RUN_TEST(test_switch_and_night_together);
+    RUN_TEST(test_button_taps);
+    RUN_TEST(test_reset_needs_both_buttons);
+    RUN_TEST(test_board_with_one_button);
+    RUN_TEST(test_dim_button_goes_round);
+    RUN_TEST(test_board_note_names_the_cause);
     return UNITY_END();
 }

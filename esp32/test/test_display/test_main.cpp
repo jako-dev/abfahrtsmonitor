@@ -3048,6 +3048,101 @@ static void test_london_design() {
     }
 }
 
+// ===== QR codes and the test picture =====
+
+// What the Python package "qrcode" 8 makes of the same texts (byte mode,
+// level L, its own choice of mask); bit x of a row is the module at x.
+static void test_qr_code_matches_a_reference() {
+    static const uint32_t wifi[] = {
+        0x1fd9827f, 0x10401b41, 0x174d4e5d, 0x17530b5d, 0x1758f45d, 0x1047e541,
+        0x1fd5557f, 0xb000, 0xaaad7df, 0xddf8391, 0x2b01aed, 0x19414f36,
+        0x6a20a43, 0xddef48d, 0x5e3e77c, 0x358309a, 0x1a03504c, 0xb9e07bb,
+        0x1239c59, 0x114c4a39, 0x7f308d5, 0x5167300, 0x55ce37f, 0x3183041,
+        0xdf3d15d, 0x1ea9035d, 0xdc19d5d, 0xae54b41, 0x4ea0f7f,
+    };
+    static const uint32_t address[] = {
+        0x1fd397f, 0x1046641, 0x174745d, 0x175f05d, 0x1746a5d, 0x1057441,
+        0x1fd557f, 0x12d00, 0x104ae5b, 0xf3f326, 0x13ead4a, 0x1f2be98,
+        0x1073bcb, 0x98e10f, 0x1e3baeb, 0x1510ea5, 0xdf45d1, 0x91f900,
+        0x135087f, 0x915041, 0x13ff55d, 0x1ac415d, 0x1d0565d, 0x1dec741,
+        0x125e37f,
+    };
+    QrCode code;
+    TEST_ASSERT_TRUE(makeQrCode("WIFI:T:nopass;S:Abfahrtsmonitor;;", &code));
+    TEST_ASSERT_EQUAL_INT(29, code.size);
+    TEST_ASSERT_EQUAL_HEX32_ARRAY(wifi, code.rows, 29);
+    TEST_ASSERT_TRUE(makeQrCode("http://192.168.4.1/", &code));
+    TEST_ASSERT_EQUAL_INT(25, code.size);
+    TEST_ASSERT_EQUAL_HEX32_ARRAY(address, code.rows, 25);
+}
+
+static void test_qr_code_grows_with_the_text_and_has_a_limit() {
+    QrCode code;
+    TEST_ASSERT_FALSE(makeQrCode("", &code));
+    TEST_ASSERT_FALSE(makeQrCode(nullptr, &code));
+    TEST_ASSERT_TRUE(makeQrCode(std::string(17, 'x').c_str(), &code));
+    TEST_ASSERT_EQUAL_INT(21, code.size);
+    TEST_ASSERT_TRUE(makeQrCode(std::string(18, 'x').c_str(), &code));
+    TEST_ASSERT_EQUAL_INT(25, code.size);
+    TEST_ASSERT_TRUE(makeQrCode(std::string(33, 'x').c_str(), &code));
+    TEST_ASSERT_EQUAL_INT(29, code.size);
+    TEST_ASSERT_TRUE(makeQrCode(std::string(kQrMaxTextBytes, 'x').c_str(), &code));
+    TEST_ASSERT_EQUAL_INT(29, code.size);
+    TEST_ASSERT_FALSE(makeQrCode(std::string(kQrMaxTextBytes + 1, 'x').c_str(), &code));
+}
+
+static void test_qr_message_keeps_code_and_text_apart() {
+    const char* const lines[] = {"WLAN beitreten:", "Abfahrtsmonitor", "192.168.4.1"};
+    QrCode code;
+    TEST_ASSERT_TRUE(makeQrCode("WIFI:T:nopass;S:Abfahrtsmonitor;;", &code));
+    Frame f;
+    drawQrMessage(f, code, lines, 3, 0xF800);
+    // Dark modules on a lit ground, every one where it belongs.
+    for (int y = 0; y < kHeight; y++) {
+        for (int x = 0; x < kHeight; x++) {
+            const int cx = x - 1, cy = y - 1;
+            const bool dark = cx >= 0 && cy >= 0 && cx < 29 && cy < 29 && code.dark(cx, cy);
+            TEST_ASSERT_EQUAL_HEX16(dark ? kBlack : 0xFFFF, f.get(x, y));
+        }
+    }
+    for (int x = kHeight; x < kHeight + 2; x++) TEST_ASSERT_FALSE(columnLit(f, x));
+    TEST_ASSERT_TRUE(rightEdge(f) > kHeight + 40);
+    TEST_ASSERT_TRUE(rightEdge(f) < kWidth);
+
+    // 18 of the widest letters fit; without a code the text has all the room.
+    const char* const wide[] = {"MMMMMMMMMMMMMMMMMM"};
+    Frame fits;
+    drawQrMessage(fits, code, wide, 1, 0xF800);
+    TEST_ASSERT_TRUE(rightEdge(fits) >= kHeight + 85);
+    Frame plain, message;
+    drawQrMessage(plain, QrCode(), lines, 3, 0xF800);
+    drawMessage(message, lines, 3, 0xF800);
+    TEST_ASSERT_TRUE(sameFrame(plain, message));
+}
+
+static void test_test_pattern_lights_every_led_in_every_colour() {
+    Frame f;
+    drawTestPattern(f, 0);
+    // The frame around each panel is complete, and the two differ.
+    TEST_ASSERT_TRUE(f.get(0, 0) != kBlack && f.get(63, 31) != kBlack);
+    TEST_ASSERT_TRUE(f.get(64, 0) != kBlack && f.get(127, 31) != kBlack);
+    TEST_ASSERT_TRUE(f.get(63, 15) != f.get(64, 15));
+    const Color expected[] = {rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255), rgb(255, 255, 255)};
+    for (int step = 1; step <= 4; step++) {
+        drawTestPattern(f, step);
+        for (int x = 0; x < kWidth; x++) {
+            TEST_ASSERT_EQUAL_HEX16(expected[step - 1], f.get(x, 0));
+            TEST_ASSERT_EQUAL_HEX16(expected[step - 1], f.get(x, kHeight - 1));
+        }
+        TEST_ASSERT_TRUE(litPixels(f) > kWidth * kHeight * 3 / 4);
+    }
+    drawTestPattern(f, 5);
+    TEST_ASSERT_EQUAL_INT(kWidth * kHeight / 2, litPixels(f));
+    Frame again;
+    drawTestPattern(again, 5 + kTestPatternSteps);
+    TEST_ASSERT_TRUE(sameFrame(f, again));
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_frame_ignores_out_of_range);
@@ -3128,5 +3223,10 @@ int main(int, char**) {
     RUN_TEST(test_db_design);
     RUN_TEST(test_sbahn_berlin_design);
     RUN_TEST(test_london_design);
+
+    RUN_TEST(test_qr_code_matches_a_reference);
+    RUN_TEST(test_qr_code_grows_with_the_text_and_has_a_limit);
+    RUN_TEST(test_qr_message_keeps_code_and_text_apart);
+    RUN_TEST(test_test_pattern_lights_every_led_in_every_colour);
     return UNITY_END();
 }

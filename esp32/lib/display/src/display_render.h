@@ -2,6 +2,7 @@
 // The designs: turn a list of departures into a picture.
 
 #include "display_frame.h"
+#include "display_qr.h"
 #include "display_style.h"
 #include "display_text.h"
 
@@ -65,6 +66,17 @@ void renderDepartures(Frame& frame, const Settings& settings, const DepartureVie
 // and as a block vertically. A line that is too long for the display is cut
 // and ends in ".". For status texts such as "Warte auf Daten...".
 void drawMessage(Frame& frame, const char* const* lines, int count, Color color);
+
+// The same beside a QR code (display_qr.h): the code fills the full height at
+// the left edge, the lines share the 94 LEDs next to it (18 characters each).
+// An empty code leaves the whole width to the lines.
+void drawQrMessage(Frame& frame, const QrCode& code, const char* const* lines, int count, Color color);
+
+// Pictures to check a freshly wired panel with. Step 0 names the two panels
+// as seen from the front and marks the upper edge; the others light every LED
+// in one colour and say which one it should be, or every second LED.
+constexpr int kTestPatternSteps = 6;
+void drawTestPattern(Frame& frame, int step);
 
 // The colour for status texts that goes with the chosen design: the colour
 // of its text (textColor24()).
